@@ -1,0 +1,36 @@
+{
+  "name": "enterprise_default",
+  "version": 1,
+  "description": "Default enterprise render profile for RenderTree v1.",
+  "styles": {
+    "heading_1": null,
+    "heading_2": null,
+    "heading_3": null,
+    "heading_4": null,
+    "paragraph": null,
+    "figure_caption": null,
+    "table_caption": null,
+    "formula": null,
+    "figure": null,
+    "table": null
+  },
+  "numbering": {
+    "heading_formats": {
+      "1": "{n}",
+      "2": "{n}",
+      "3": "{n}",
+      "4": "{n}"
+    },
+    "asset_formats": {
+      "figure": "Figure {n}",
+      "table": "Table {n}",
+      "formula": "({n})"
+    }
+  },
+  "layout": {
+    "page_break_before_heading_1": false,
+    "keep_heading_with_next": true,
+    "keep_caption_with_asset": true,
+    "fit_images_to_page_width": true
+  }
+}

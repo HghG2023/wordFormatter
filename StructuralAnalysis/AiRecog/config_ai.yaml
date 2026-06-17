@@ -1,0 +1,24 @@
+aliyun:
+  apikey: see-env
+  baseurl: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+  model: 
+    - qwen-vl-plus-latest
+    - qwen3-vl-235b-a22b-thinking
+    - qwen3.6-plus
+    - deepseek-v3.1
+    - deepseek-v4-pro
+  error: "请参考文档：https://help.aliyun.com/model-studio/developer-reference/error-code"
+
+deepseek:
+  apikey: see-env
+  baseurl: "https://api.deepseek.com"
+  model: 
+    - deepseek-v4-pro
+  reasoning_effort: high # 	{"reasoning_effort": "high/max"}
+  thinking: disabled  # {"thinking": {"type": "enabled/disabled"}}
+
+yinhe:
+  apikey: see-env
+  baseurl: https://oneapi.yhroot.com/v1
+  model: 
+    - gpt-5

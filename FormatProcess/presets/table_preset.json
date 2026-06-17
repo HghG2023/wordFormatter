@@ -1,0 +1,40 @@
+{
+  "metadata": {
+    "version": 2,
+    "description": "表格格式统一预设"
+  },
+  "table": {
+    "alignment": "center",
+    "preferred_width": { "width": 100, "unit": "pct" },
+    "autofit": true,
+    "page_width_cm": 16,
+    "cell_margins": {
+      "top": 50, "bottom": 50, "left": 100, "right": 100
+    },
+    "borders": {
+      "enabled": true,
+      "default": { "style": "single", "size": 4, "color": "000000" },
+      "header_bottom": { "style": "single", "size": 8, "color": "000000" }
+    },
+    "header_row": {
+      "enabled": true,
+      "font_name": "Times New Roman",
+      "east_asian_font": "宋体",
+      "font_size": 10,
+      "bold": true,
+      "alignment": "center",
+      "shading_color": "D9E2F3"
+    },
+    "body_rows": {
+      "font_name": "Times New Roman",
+      "east_asian_font": "宋体",
+      "font_size": 10,
+      "bold": false,
+      "alignment": "center"
+    },
+    "alternating_shading": {
+      "enabled": true,
+      "color": "F2F2F2"
+    }
+  }
+}

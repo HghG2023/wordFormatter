@@ -1,0 +1,12 @@
+{
+  "metadata": {
+    "version": 1,
+    "description": "图片格式统一预设"
+  },
+  "image": {
+    "constrain_proportion": true,
+    "max_width_cm": 10.0,
+    "alignment": "center",
+    "inline_align": "center"
+  }
+}

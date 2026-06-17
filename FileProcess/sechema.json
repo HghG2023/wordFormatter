@@ -1,0 +1,55 @@
+{
+  "metadata": {
+    "mode": "mixed",
+    "total_paragraphs": 150,
+    "total_tables": 10,
+    "total_images": 23
+  },
+  "paragraphs": [
+    {
+      "index": 0,
+      "text": "第一章 绪论",
+      "style_name": "Normal",
+      "outline_level": 10,
+      "list_string": "",
+      "font_name": "宋体",
+      "font_size": 16,
+      "bold": true,
+      "alignment": 1,
+      "left_indent": 0,
+      "first_line_indent": 0,
+      "space_before": 12,
+      "space_after": 6,
+      "has_image": false,
+      "has_math": false,
+      "in_table": false
+    }
+  ],
+  "tables": [
+    {
+      "index": 0,
+      "start_para_index": 45,
+      "end_para_index": 50,
+      "num_rows": 5,
+      "num_cols": 3,
+      "has_header_row": true,
+      "borders": {}
+    }
+  ],
+  "images": [
+    {
+      "shape_id": 1,
+      "anchor_para_index": 23,
+      "width": 300,
+      "height": 200,
+      "type": "inline"
+    }
+  ],
+  "formulas": [
+    {
+      "para_index": 67,
+      "math_zone_count": 1
+    }
+  ],
+  "sections": []
+}
