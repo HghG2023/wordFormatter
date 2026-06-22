@@ -199,7 +199,8 @@ async def structuralmatch(
 
     # 4. 并发 AI 请求 + 结果解析校验
     ai_results: Dict[int, dict] = {}
-    if ai_input:
+    use_ai = decider is None or decider is not rule_only_decider
+    if use_ai and ai_input:
         raw_responses = await process_all(ai_input)
         for batch_raw in raw_responses:
             if not isinstance(batch_raw, str):

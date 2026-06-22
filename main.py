@@ -1,193 +1,329 @@
+import argparse
 import asyncio
 import json
 import os
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
-import time
+from typing import Any, Dict, List, Optional
+
 from FileProcess import DocxExtractor, DocumentModeDetector, PDFConverter
 from FormatProcess import StyleApplier
 from FormatProcess.post_processor import DocumentPostProcessor
+from QualityProcess import build_quality_report_from_files, write_quality_report
 from RenderProcess import build_render_tree_from_file, legacy_mapping_from_render_tree, render_to_docx
 from StructuralAnalysis import structuralmatch
 from StructuralAnalysis.build_tree import build_document_tree_from_file
 from StructuralAnalysis.matcher import rule_only_decider
-from core import *
-from core.path_manager import PathManager
+from core import get_11digit_timestamp, load_styles, read_json, wait_for_file_ready
 from core.logger import PipelineLogger, get_logger
+from core.path_manager import PathManager
 
 
 logger = get_logger("Pipeline")
 
 
-def process_document(file_path: str, output_json_path: str):
-    logger.info("开始解析文档: %s", file_path)
+SUPPORTED_INPUT_SUFFIXES = {".docx"}
+
+
+@dataclass
+class PipelineOptions:
+    output_dir: Optional[Path] = None
+    render_profile: Optional[Path] = None
+    template_docx: Optional[Path] = None
+    use_ai: bool = False
+    export_pdf: bool = True
+    continue_on_render_error: bool = True
+
+
+@dataclass
+class PipelineResult:
+    input_file: str
+    run_dir: str
+    status: str
+    started_at: str
+    finished_at: str
+    artifacts: Dict[str, Optional[str]] = field(default_factory=dict)
+    errors: List[str] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def process_document(file_path: str, output_json_path: str) -> bool:
+    logger.info("Extracting document: %s", file_path)
     try:
         with DocxExtractor(file_path) as extractor:
             snapshot = extractor.extract_snapshot()
-    except Exception as e:
-        logger.error("解析文档失败: %s", str(e))
-        return
+    except Exception as exc:
+        logger.error("Document extraction failed: %s", exc)
+        return False
 
     mode = DocumentModeDetector.detect(snapshot)
     snapshot.metadata.mode = mode
 
-    result_dict = snapshot.to_dict()
-    with open(output_json_path, 'w', encoding='utf-8') as f:
-        json.dump(result_dict, f, ensure_ascii=False, indent=2)
+    with open(output_json_path, "w", encoding="utf-8") as f:
+        json.dump(snapshot.to_dict(), f, ensure_ascii=False, indent=2)
 
-    logger.info("解析完成！文档模式: [%s], %d 段落, %d 表格, %d 图片",
-                mode, snapshot.metadata.total_paragraphs,
-                snapshot.metadata.total_tables,
-                snapshot.metadata.total_images)
+    logger.info(
+        "Extraction completed: mode=%s paragraphs=%d tables=%d images=%d",
+        mode,
+        snapshot.metadata.total_paragraphs,
+        snapshot.metadata.total_tables,
+        snapshot.metadata.total_images,
+    )
+    return True
 
 
-def recognize_document(file_path: str, output_json_file: str):
-    return structuralmatch(file_path, output_json_file)
+def recognize_document(file_path: str, output_json_file: str, use_ai: bool = False):
+    decider = None if use_ai else rule_only_decider
+    return structuralmatch(file_path, output_json_file, decider=decider)
+
+
+async def run_pipeline(inputfilepath: Path, options: Optional[PipelineOptions] = None) -> PipelineResult:
+    options = options or PipelineOptions()
+    input_file = Path(inputfilepath).resolve()
+    started_at = datetime.now(timezone.utc).isoformat()
+    timestamp = get_11digit_timestamp()
+
+    if not input_file.exists():
+        finished_at = datetime.now(timezone.utc).isoformat()
+        return PipelineResult(
+            input_file=str(input_file),
+            run_dir="",
+            status="failed",
+            started_at=started_at,
+            finished_at=finished_at,
+            errors=[f"Input file does not exist: {input_file}"],
+        )
+
+    run_output_dir = options.output_dir.resolve() if options.output_dir else None
+    extract_file = PathManager.output_path(input_file, "extract", timestamp, run_output_dir)
+    run_dir = extract_file.parent
+    recognize_file = PathManager.output_path(input_file, "recognize", timestamp, run_output_dir)
+    tree_file = PathManager.output_path(input_file, "tree", timestamp, run_output_dir)
+    render_file = PathManager.output_path(input_file, "render", timestamp, run_output_dir)
+    render_report_file = PathManager.output_path(input_file, "render_report", timestamp, run_output_dir)
+    render_errors_file = PathManager.output_path(input_file, "render_errors", timestamp, run_output_dir)
+    quality_report_file = PathManager.output_path(input_file, "quality_report", timestamp, run_output_dir)
+    quality_html_file = PathManager.output_path(input_file, "quality_report_html", timestamp, run_output_dir)
+    audit_log_file = PathManager.output_path(input_file, "audit_log", timestamp, run_output_dir)
+    styled_file = PathManager.output_path(input_file, "styled", timestamp, run_output_dir)
+    pdf_file = PathManager.output_path(input_file, "pdf", timestamp, run_output_dir)
+
+    render_profile = options.render_profile or PathManager.get("render_profile")
+    template_docx = options.template_docx or PathManager.get("tamplate_docx")
+    errors: List[str] = []
+    output_docx: Optional[Path] = None
+    output_pdf: Optional[Path] = None
+
+    logger.info("========== Start pipeline: %s ==========", input_file.name)
+
+    try:
+        PipelineLogger.set_stage("Extract")
+        if not process_document(str(input_file), str(extract_file)):
+            raise RuntimeError("Extraction failed")
+        wait_for_file_ready(extract_file)
+
+        PipelineLogger.set_stage("Recognize")
+        await recognize_document(str(extract_file), str(recognize_file), use_ai=options.use_ai)
+        wait_for_file_ready(recognize_file)
+
+        PipelineLogger.set_stage("BuildTree")
+        build_document_tree_from_file(str(recognize_file), str(tree_file))
+        wait_for_file_ready(tree_file)
+
+        PipelineLogger.set_stage("BuildRenderTree")
+        build_render_tree_from_file(str(tree_file), str(render_profile), str(render_file))
+        wait_for_file_ready(render_file)
+
+        PipelineLogger.set_stage("Render")
+        rendered_by_word_renderer = False
+        try:
+            output_docx = render_to_docx(
+                str(render_file),
+                str(input_file),
+                str(styled_file),
+                report_path=str(render_report_file),
+                errors_path=str(render_errors_file),
+            )
+            rendered_by_word_renderer = True
+            logger.info("WordRenderer completed: %s", output_docx)
+        except Exception as exc:
+            errors.append(f"WordRenderer failed: {exc}")
+            logger.warning("WordRenderer failed; falling back to StyleApplier: %s", exc)
+            if not options.continue_on_render_error:
+                raise
+
+        if not rendered_by_word_renderer:
+            with StyleApplier(str(input_file), str(template_docx)) as applier:
+                applier.copy_template_styles(style_names=[v[0] for v in load_styles().values()])
+                mapping = legacy_mapping_from_render_tree(read_json(str(render_file)))
+                applier.apply_paragraph_styles_V3(mapping)
+                output_docx = applier.save_and_cleanup(str(styled_file))
+
+        PipelineLogger.set_stage("PostProcess")
+        if output_docx and os.path.exists(str(output_docx)):
+            with DocumentPostProcessor(str(output_docx)) as processor:
+                processor.format_tables(str(PathManager.get("table_preset")))
+                processor.format_images(str(PathManager.get("image_preset")))
+
+        PipelineLogger.set_stage("PDF")
+        if options.export_pdf and output_docx and os.path.exists(str(output_docx)):
+            try:
+                with PDFConverter(str(output_docx), str(pdf_file)) as conv:
+                    conv.docx_to_pdf()
+                output_pdf = pdf_file
+            except Exception as exc:
+                errors.append(f"PDF export failed: {exc}")
+                logger.warning("PDF export failed; continuing: %s", exc)
+
+        status = "completed_with_warnings" if errors else "completed"
+    except Exception as exc:
+        errors.append(str(exc))
+        status = "failed"
+        logger.error("Pipeline failed: %s", exc)
+
+    finished_at = datetime.now(timezone.utc).isoformat()
+    artifacts = {
+        "raw_document": extract_file,
+        "recognize": recognize_file,
+        "document_tree": tree_file,
+        "render_tree": render_file,
+        "render_report": render_report_file,
+        "render_errors": render_errors_file,
+        "styled_docx": output_docx or styled_file,
+        "pdf": output_pdf,
+    }
+    quality_report = build_quality_report_from_files(artifacts, started_at=started_at, finished_at=finished_at)
+    if status == "failed":
+        quality_report["status"] = "blocked"
+        quality_report["issues"].append(
+            {
+                "severity": "error",
+                "code": "pipeline_failed",
+                "node_id": None,
+                "message": errors[-1] if errors else "Pipeline failed.",
+            }
+        )
+        quality_report["issue_count"] = len(quality_report["issues"])
+        quality_report["blocking_issue_count"] = quality_report.get("blocking_issue_count", 0) + 1
+
+    write_quality_report(quality_report, quality_report_file, quality_html_file)
+    audit_log_file.write_text(
+        json.dumps(
+            {
+                "version": "audit-log-v1",
+                "input_file": str(input_file),
+                "started_at": started_at,
+                "finished_at": finished_at,
+                "status": status,
+                "use_ai": options.use_ai,
+                "export_pdf": options.export_pdf,
+                "errors": errors,
+                "quality_status": quality_report.get("status"),
+            },
+            indent=2,
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    artifact_strings = {
+        **{name: str(path) if path else None for name, path in artifacts.items()},
+        "quality_report": str(quality_report_file),
+        "quality_report_html": str(quality_html_file),
+        "audit_log": str(audit_log_file),
+    }
+
+    logger.info("========== Pipeline finished: %s ==========", status)
+    return PipelineResult(
+        input_file=str(input_file),
+        run_dir=str(run_dir),
+        status=status,
+        started_at=started_at,
+        finished_at=finished_at,
+        artifacts=artifact_strings,
+        errors=errors,
+    )
+
+
+async def run_batch(input_dir: Path, options: PipelineOptions) -> List[PipelineResult]:
+    files = [
+        path
+        for path in sorted(Path(input_dir).iterdir())
+        if path.is_file() and path.suffix.lower() in SUPPORTED_INPUT_SUFFIXES and not path.name.startswith("~$")
+    ]
+    results: List[PipelineResult] = []
+    for file_path in files:
+        results.append(await run_pipeline(file_path, options))
+
+    summary_path = PathManager.output_path(Path(input_dir), "batch_summary", get_11digit_timestamp(), options.output_dir)
+    write_batch_summary(results, summary_path)
+    logger.info("Batch summary written: %s", summary_path)
+    return results
+
+
+def write_batch_summary(results: List[PipelineResult], output_path: Path) -> None:
+    payload = {
+        "version": "batch-summary-v1",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "total": len(results),
+        "completed": sum(1 for result in results if result.status == "completed"),
+        "completed_with_warnings": sum(1 for result in results if result.status == "completed_with_warnings"),
+        "failed": sum(1 for result in results if result.status == "failed"),
+        "results": [result.to_dict() for result in results],
+    }
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 async def run_test(inputfilepath):
-    PipelineLogger.set_stage("初始化")
-    INPUT_FILE = Path(inputfilepath) if not isinstance(inputfilepath, Path) else inputfilepath
+    return await run_pipeline(Path(inputfilepath), PipelineOptions())
 
-    INPUT_FILE = INPUT_FILE.resolve()
-    timestamp_str = get_11digit_timestamp()
-    logger.info("========== 开始处理文档: %s ==========", INPUT_FILE.name)
 
-    EXTRACT_FILE = PathManager.output_path(INPUT_FILE, "extract", timestamp_str)
-    RECOGNIZE_FILE = PathManager.output_path(INPUT_FILE, "recognize", timestamp_str)
-    TREE_FILE = PathManager.output_path(INPUT_FILE, "tree", timestamp_str)
-    RENDER_FILE = PathManager.output_path(INPUT_FILE, "render", timestamp_str)
-    RENDER_REPORT_FILE = PathManager.output_path(INPUT_FILE, "render_report", timestamp_str)
-    RENDER_ERRORS_FILE = PathManager.output_path(INPUT_FILE, "render_errors", timestamp_str)
-    RENDER_PROFILE_FILE = PathManager.get("render_profile")
-    TAMPLATE_FILE = PathManager.get("tamplate_docx")
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Intelligent document recovery and layout engine V1.")
+    parser.add_argument("input", nargs="?", help="Input .docx file, or input directory when --batch is used.")
+    parser.add_argument("--batch", action="store_true", help="Process every .docx file in the input directory.")
+    parser.add_argument("--output-dir", help="Directory for stage artifacts and final files.")
+    parser.add_argument("--render-profile", help="Render profile JSON path.")
+    parser.add_argument("--template-docx", help="Template DOCX path for fallback style rendering.")
+    parser.add_argument("--use-ai", action="store_true", help="Enable AI-assisted structure recognition.")
+    parser.add_argument("--skip-pdf", action="store_true", help="Do not export PDF.")
+    parser.add_argument("--fail-fast-render", action="store_true", help="Do not fall back when WordRenderer fails.")
+    return parser.parse_args()
 
-    # 阶段1：提取文档
-    PipelineLogger.set_stage("提取")
-    if INPUT_FILE.exists():
-        logger.info("阶段1: 提取文档开始")
-        process_document(str(INPUT_FILE), str(EXTRACT_FILE))
-        time.sleep(1)
-        if wait_for_file_ready(EXTRACT_FILE):
-            logger.info("提取文件已就绪: %s", EXTRACT_FILE.name)
-        else:
-            logger.warning("提取文件可能未完全写入: %s", EXTRACT_FILE.name)
-    else:
-        logger.error("找不到输入文件: %s", INPUT_FILE)
-        return
 
-    # 阶段2：识别结构
-    PipelineLogger.set_stage("识别")
-    if EXTRACT_FILE.exists():
-        logger.info("阶段2: 结构识别开始")
-        await structuralmatch(str(EXTRACT_FILE), str(RECOGNIZE_FILE))
-        time.sleep(1)
-        if wait_for_file_ready(RECOGNIZE_FILE):
-            logger.info("识别文件已就绪: %s", RECOGNIZE_FILE.name)
-        else:
-            logger.warning("识别文件可能未完全写入: %s", RECOGNIZE_FILE.name)
-    else:
-        logger.error("提取文件不存在，无法进行识别")
-        return
+def main() -> int:
+    args = parse_args()
+    root = Path(__file__).resolve().parent
+    PathManager.init(root=root, output_dir=args.output_dir)
+    PipelineLogger.init(log_dir=str(PathManager.get("project_root") / "output" / "logs"))
 
-    # 阶段3：格式化文档（段落样式）
-    PipelineLogger.set_stage("格式化")
-    PipelineLogger.set_stage("BuildTree")
-    if RECOGNIZE_FILE.exists():
-        logger.info("Stage 3: DocumentTree build started")
-        build_document_tree_from_file(str(RECOGNIZE_FILE), str(TREE_FILE))
-        if wait_for_file_ready(TREE_FILE):
-            logger.info("DocumentTree file is ready: %s", TREE_FILE.name)
-        else:
-            logger.warning("DocumentTree file may not be fully written: %s", TREE_FILE.name)
-    else:
-        logger.warning("Recognize file does not exist; skipped DocumentTree build")
+    options = PipelineOptions(
+        output_dir=Path(args.output_dir).resolve() if args.output_dir else None,
+        render_profile=Path(args.render_profile).resolve() if args.render_profile else None,
+        template_docx=Path(args.template_docx).resolve() if args.template_docx else None,
+        use_ai=args.use_ai,
+        export_pdf=not args.skip_pdf,
+        continue_on_render_error=not args.fail_fast_render,
+    )
 
-    PipelineLogger.set_stage("BuildRenderTree")
-    if TREE_FILE.exists():
-        logger.info("Stage 4: RenderTree build started")
-        build_render_tree_from_file(str(TREE_FILE), str(RENDER_PROFILE_FILE), str(RENDER_FILE))
-        if wait_for_file_ready(RENDER_FILE):
-            logger.info("RenderTree file is ready: %s", RENDER_FILE.name)
-        else:
-            logger.warning("RenderTree file may not be fully written: %s", RENDER_FILE.name)
-    else:
-        logger.warning("DocumentTree file does not exist; skipped RenderTree build")
+    default_input = PathManager.get("test_dir", "research_case_test_document_unformatted.docx")
+    target = Path(args.input).resolve() if args.input else default_input
 
-    PipelineLogger.set_stage("Format")
-    output_docx = None
-    if RECOGNIZE_FILE.exists():
-        logger.info("阶段3: 段落样式应用开始")
-        STYLED_FILE = PathManager.output_path(INPUT_FILE, "styled", timestamp_str)
-        rendered_by_word_renderer = False
-        if RENDER_FILE.exists():
-            try:
-                output_docx = render_to_docx(
-                    str(RENDER_FILE),
-                    str(INPUT_FILE),
-                    str(STYLED_FILE),
-                    report_path=str(RENDER_REPORT_FILE),
-                    errors_path=str(RENDER_ERRORS_FILE),
-                )
-                rendered_by_word_renderer = True
-                logger.info("WordRenderer completed: %s", output_docx)
-            except Exception as e:
-                logger.warning("WordRenderer failed; falling back to legacy StyleApplier: %s", e)
+    if args.batch:
+        if not target.is_dir():
+            logger.error("Batch input must be a directory: %s", target)
+            return 2
+        results = asyncio.run(run_batch(target, options))
+        return 1 if any(result.status == "failed" for result in results) else 0
 
-        if not rendered_by_word_renderer:
-            with StyleApplier(str(INPUT_FILE), str(TAMPLATE_FILE)) as applier:
-                applier.copy_template_styles(style_names=[v[0] for v in load_styles().values()])
-                if RENDER_FILE.exists():
-                    mapping = legacy_mapping_from_render_tree(read_json(str(RENDER_FILE)))
-                else:
-                    mapping = read_json(str(RECOGNIZE_FILE))
-                    if isinstance(mapping, dict) and 'paragraphs' in mapping:
-                        mapping = mapping['paragraphs']
-                applier.apply_paragraph_styles_V3(mapping)
-                output_docx = applier.save_and_cleanup(str(STYLED_FILE))
-        logger.info("段落样式应用完成: %s", output_docx)
-
-    # 阶段4：后处理表格和图片格式
-    PipelineLogger.set_stage("后处理")
-    if output_docx and os.path.exists(str(output_docx)):
-        logger.info("阶段4: 表格/图片后处理开始")
-        with DocumentPostProcessor(str(output_docx)) as processor:
-            processor.format_tables(str(PathManager.get("table_preset")))
-            processor.format_images(str(PathManager.get("image_preset")))
-        logger.info("后处理完成: %s", output_docx)
-
-    # 阶段5：输出 PDF
-    PipelineLogger.set_stage("PDF 输出")
-    if output_docx and os.path.exists(str(output_docx)):
-        try:
-            pdf_path = PathManager.output_path(INPUT_FILE, "pdf", timestamp_str)
-            logger.info("阶段5: PDF 转换开始")
-            with PDFConverter(str(output_docx), str(pdf_path)) as conv:
-                conv.docx_to_pdf()
-            logger.info("PDF 已生成: %s", pdf_path)
-        except Exception as e:
-            logger.warning("PDF 转换失败（可忽略）: %s", e)
-
-    PipelineLogger.set_stage("完成")
-    logger.info("========== 全部完成 ==========")
-
-    summary = PipelineLogger.get_summary()
-    logger.info("运行汇总: INFO=%d, WARN=%d, FAIL=%d",
-                summary.get("info", 0),
-                summary.get("warning", 0),
-                summary.get("error", 0))
-
-    return output_docx
+    result = asyncio.run(run_pipeline(target, options))
+    print(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
+    return 0 if result.status != "failed" else 1
 
 
 if __name__ == "__main__":
-    PipelineLogger.init(log_dir=str(Path(__file__).resolve().parent / "output" / "logs"))
-    PathManager.init(root=Path(__file__).resolve().parent)
-
-    inputfilepath = PathManager.get("test_dir", "研究案例_测试文档_无格式.docx")
-    start_time = time.time()
-    asyncio.run(run_test(inputfilepath=inputfilepath))
-    end_time = time.time()
-    total_time = end_time - start_time
-    minutes = int(total_time / 60)
-    seconds = int(total_time - minutes * 60)
-    logger.info("总耗时: %d min %d s", minutes, seconds)
+    raise SystemExit(main())
