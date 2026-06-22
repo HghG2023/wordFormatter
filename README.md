@@ -6,7 +6,7 @@ V1 turns the existing experiment pipeline into a runnable product skeleton:
 
 - DOCX extraction through Word COM into `raw_document.json`
 - rule-first structure recognition, with optional AI fallback
-- `DocumentTree` and `RenderTree` intermediate artifacts
+- repaired `DocumentTree` and executable `RenderTree` intermediate artifacts
 - in-place DOCX rendering with template/fallback style application
 - optional PDF export through Microsoft Word
 - quality report, HTML review report, audit log, and batch summary
@@ -37,6 +37,10 @@ By default the structure recognizer runs offline with rules only. Enable AI expl
 python main.py "C:\path\to\input.docx" --use-ai
 ```
 
+AI provider configuration and API key lookup remain in `StructuralAnalysis/AiRecog/config_ai.yaml`,
+`StructuralAnalysis/AiRecog/AImanger.py`, environment variables, and the local `.env` file. V1 keeps this
+interface intact; the default product path does not require AI.
+
 Skip PDF when Word PDF export is not needed:
 
 ```powershell
@@ -66,3 +70,21 @@ For each run, the engine writes:
 - `audit_log.json`: run metadata and error trace
 
 Runtime outputs are ignored by Git through `output/`.
+
+## Tree And Style Strategy
+
+The current engine focuses on deterministic tree recovery and template-safe style application:
+
+- repairs illegal heading jumps so the heading tree remains traversable
+- represents generated list containers, list items, figures, tables, formulas, and captions explicitly
+- binds captions both before and after assets, then stores bindings in `caption_library`
+- attaches otherwise orphaned tables/images to the document body with audit warnings
+- resolves semantic styles through configurable candidate names, for example `["标题 1", "Heading 1", "GS1"]`
+- rewrites structural text for headings/captions by default, but does not rewrite normal paragraph or list text
+- falls back to style-only rendering when the WordRenderer path cannot complete
+
+Run non-COM validation:
+
+```powershell
+python -m unittest discover -s tests
+```

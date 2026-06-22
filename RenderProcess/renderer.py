@@ -23,9 +23,16 @@ class InPlaceWordRenderer:
         try:
             with WordSession(input_docx, output_docx) as session:
                 source_index = build_source_index(session.doc, render_doc)
-                context = {"doc": session.doc, "session": session}
+                context = {
+                    "doc": session.doc,
+                    "session": session,
+                    "max_image_width_points": _max_content_width_points(session.doc),
+                }
                 for node in _iter_render_nodes(render_doc):
                     self._render_node(node, source_index, context, report)
+                for operation in render_doc.get("operations", []):
+                    target = target_for_operation(operation, source_index)
+                    report.record_operation(execute_operation(operation, target, context))
                 session.save()
         finally:
             if report_path:
@@ -76,3 +83,11 @@ def _iter_node(node: Dict[str, Any]) -> Iterable[Dict[str, Any]]:
     yield node
     for child in node.get("children", []):
         yield from _iter_node(child)
+
+
+def _max_content_width_points(doc: Any) -> float:
+    try:
+        setup = doc.PageSetup
+        return float(setup.PageWidth - setup.LeftMargin - setup.RightMargin)
+    except Exception:
+        return 460.0

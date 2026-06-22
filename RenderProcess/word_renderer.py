@@ -27,6 +27,7 @@ def _collect_legacy_mapping(node: Dict[str, Any], mapping: List[Dict[str, Any]])
                 "text": node.get("attrs", {}).get("text", ""),
                 "clean_text": node.get("attrs", {}).get("text", ""),
                 "set_style": node.get("style_name"),
+                "rewrite_text": node.get("render_type") in {"heading", "figure_caption", "table_caption", "formula_caption"},
                 "render_node_id": node.get("id"),
                 "document_node_id": node.get("document_node_id"),
                 "numbering": node.get("numbering", {}),

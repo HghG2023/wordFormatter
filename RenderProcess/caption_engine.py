@@ -1,5 +1,10 @@
+from __future__ import annotations
+
 from copy import deepcopy
 from typing import Any, Dict, List, Optional
+
+
+CAPTION_TYPES = {"figure", "table", "formula"}
 
 
 def bind_captions(document_tree: Dict[str, Any]) -> Dict[str, Any]:
@@ -16,35 +21,52 @@ def bind_captions(document_tree: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _bind_in_children(nodes: List[Dict[str, Any]], caption_entries: List[Dict[str, Any]]) -> None:
-    last_asset: Dict[str, Optional[str]] = {"figure": None, "table": None, "formula": None}
-    pending_caption: Dict[str, Optional[str]] = {"figure": None, "table": None, "formula": None}
+    last_asset: Dict[str, Optional[Dict[str, Any]]] = {kind: None for kind in CAPTION_TYPES}
+    pending_caption: Dict[str, Optional[Dict[str, Any]]] = {kind: None for kind in CAPTION_TYPES}
 
     for node in nodes:
         node_type = node.get("type")
-        if node_type in last_asset:
-            last_asset[node_type] = node.get("id")
-            if pending_caption.get(node_type):
-                _link_caption(node, pending_caption[node_type], caption_entries)
+        if node_type in CAPTION_TYPES:
+            last_asset[node_type] = node
+            pending = pending_caption.get(node_type)
+            if pending:
+                _link_caption_and_asset(pending, node, node_type, caption_entries)
                 pending_caption[node_type] = None
 
         if node_type == "caption":
             caption_type = node.get("attrs", {}).get("caption_type", "figure")
-            target_id = last_asset.get(caption_type)
-            if target_id:
-                node.setdefault("attrs", {})["target_node_id"] = target_id
-                caption_entries.append(
-                    {"caption_node_id": node.get("id"), "target_node_id": target_id, "caption_type": caption_type}
-                )
+            if caption_type not in CAPTION_TYPES:
+                caption_type = "figure"
+                node.setdefault("attrs", {})["caption_type"] = caption_type
+
+            target = last_asset.get(caption_type)
+            if target:
+                _link_caption_and_asset(node, target, caption_type, caption_entries)
             else:
-                pending_caption[caption_type] = node.get("id")
+                pending_caption[caption_type] = node
 
         _bind_in_children(node.get("children", []), caption_entries)
 
 
-def _link_caption(node: Dict[str, Any], caption_id: Optional[str], caption_entries: List[Dict[str, Any]]) -> None:
-    if not caption_id:
+def _link_caption_and_asset(
+    caption_node: Dict[str, Any],
+    asset_node: Dict[str, Any],
+    caption_type: str,
+    caption_entries: List[Dict[str, Any]],
+) -> None:
+    caption_id = caption_node.get("id")
+    target_id = asset_node.get("id")
+    if not caption_id or not target_id:
         return
-    node.setdefault("attrs", {})["caption_node_id"] = caption_id
-    caption_entries.append(
-        {"caption_node_id": caption_id, "target_node_id": node.get("id"), "caption_type": node.get("type")}
-    )
+
+    caption_node.setdefault("attrs", {})["target_node_id"] = target_id
+    asset_node.setdefault("attrs", {})["caption_node_id"] = caption_id
+    asset_node.setdefault("attrs", {})["caption_ref"] = caption_id
+
+    entry = {
+        "caption_node_id": caption_id,
+        "target_node_id": target_id,
+        "caption_type": caption_type,
+    }
+    if entry not in caption_entries:
+        caption_entries.append(entry)

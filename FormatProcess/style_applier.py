@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import List, Dict, Optional, Any
 import win32com.client
 from win32com.client import constants
+from .style_resolver import split_style_candidates
 
 class StyleApplier:
     """
@@ -71,7 +72,7 @@ class StyleApplier:
             failed_styles = []
             
             for style_name in style_names:
-                candidates = [style_name] + [s.strip() for s in style_name.split(',') if s.strip() and s.strip() != style_name]
+                candidates = split_style_candidates(style_name)
                 copied = False
                 for sn in candidates:
                     try:
@@ -147,7 +148,7 @@ class StyleApplier:
         except Exception as e:
             print(f"✗ python-docx 方案也失败: {e}")
         
-    def apply_paragraph_styles_V3(self, mapping: List[Dict[str, Any]]):
+    def apply_paragraph_styles_V3(self, mapping: List[Dict[str, Any]], rewrite_text: bool = False):
         self._open_work_doc()
         success_count = 0
         failed_count = 0
@@ -178,7 +179,8 @@ class StyleApplier:
 
             try:
                 para = self._doc.Paragraphs(word_idx)
-                if clean_text and clean_text.strip():
+                should_rewrite = bool(item.get("rewrite_text", rewrite_text))
+                if should_rewrite and clean_text and clean_text.strip():
                     clean_text_clean = ' '.join(clean_text.replace('\r', ' ').replace('\n', ' ').split())
                     original_text = para.Range.Text
                     original_clean = ' '.join(original_text.replace('\r', ' ').replace('\n', ' ').split())
@@ -200,7 +202,7 @@ class StyleApplier:
                             except Exception as e:
                                 print(f"⚠ 段落 {word_idx} 文本替换失败（已跳过）: {e}")
 
-                style_candidates = [style_name] + [s.strip() for s in style_name.split(',') if s.strip() and s.strip() != style_name]
+                style_candidates = split_style_candidates(style_name)
                 applied = False
                 for sn in style_candidates:
                     try:

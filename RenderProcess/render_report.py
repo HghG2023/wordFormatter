@@ -23,6 +23,7 @@ class RenderReport:
     skipped_nodes: int = 0
     total_operations: int = 0
     succeeded_operations: int = 0
+    skipped_operations: int = 0
     failed_operations: int = 0
     errors: List[Dict[str, Any]] = field(default_factory=list)
     operation_results: List[OperationResult] = field(default_factory=list)
@@ -35,6 +36,8 @@ class RenderReport:
         self.operation_results.append(result)
         if result.status == "success":
             self.succeeded_operations += 1
+        elif result.status == "skipped":
+            self.skipped_operations += 1
         else:
             self.failed_operations += 1
             self.errors.append(asdict(result))

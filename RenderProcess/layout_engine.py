@@ -31,7 +31,7 @@ def _collect_layout_operations(node: Dict[str, Any], profile: Dict[str, Any], op
         if profile.get("keep_heading_with_next", True):
             operations.append(
                 RenderOperation(
-                    op="keep_with_next",
+                    op="set_keep_with_next",
                     target_refs=source_refs,
                     payload={"enabled": True, "reason": "heading"},
                 )
@@ -39,20 +39,20 @@ def _collect_layout_operations(node: Dict[str, Any], profile: Dict[str, Any], op
 
     if render_type in {"figure", "table"} and profile.get("keep_caption_with_asset", True):
         operations.append(
-            RenderOperation(
-                op="keep_caption_with_asset",
-                target_refs=source_refs,
-                payload={"asset_type": render_type},
-            )
+                RenderOperation(
+                    op="set_keep_together",
+                    target_refs=source_refs,
+                    payload={"asset_type": render_type},
+                )
         )
 
     if render_type == "figure" and profile.get("fit_images_to_page_width", True):
         operations.append(
-            RenderOperation(
-                op="fit_image_to_page_width",
-                target_refs=source_refs,
-                payload={"preserve_ratio": True},
-            )
+                RenderOperation(
+                    op="resize_image_to_max_width",
+                    target_refs=source_refs,
+                    payload={"preserve_ratio": True},
+                )
         )
 
     for child in node.get("children", []):

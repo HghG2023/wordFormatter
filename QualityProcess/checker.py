@@ -159,13 +159,17 @@ def _check_document_tree(tree: Dict[str, Any], issues: List[Dict[str, Any]]) -> 
         )
 
     for node in _iter_document_nodes(tree):
-        if node.get("type") not in {"body", "section"} and not node.get("source_refs"):
+        is_generated = bool(node.get("attrs", {}).get("generated"))
+        if node.get("type") not in {"body", "section", "list"} and not is_generated and not node.get("source_refs"):
             issues.append(_issue("warning", "missing_source_refs", node.get("id"), "Node has no source trace."))
-        if node.get("type") == "figure" and not _has_sibling_caption(node):
-            issues.append(_issue("warning", "figure_caption_unverified", node.get("id"), "Figure caption binding is not verified."))
 
 
 def _check_render_tree(render_tree: Dict[str, Any], issues: List[Dict[str, Any]]) -> None:
+    caption_library = render_tree.get("caption_library", {})
+    for caption in caption_library.get("captions", []):
+        if not caption.get("caption_node_id") or not caption.get("target_node_id"):
+            issues.append(_issue("warning", "caption_binding_incomplete", caption.get("caption_node_id"), "Caption binding is incomplete."))
+
     for node in _iter_render_nodes(render_tree):
         if not node.get("style_name") and not node.get("operations"):
             issues.append(_issue("warning", "render_node_no_style_or_operation", node.get("id"), "Render node has no style or operation."))

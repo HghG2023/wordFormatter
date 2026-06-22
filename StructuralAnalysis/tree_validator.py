@@ -55,7 +55,8 @@ def _validate_node(
         errors.append({"code": "missing_type", "path": path})
 
     source_refs = node.get("source_refs", [])
-    if require_source_refs and node.get("type") not in {"body"} and not source_refs:
+    is_generated = bool(node.get("attrs", {}).get("generated"))
+    if require_source_refs and node.get("type") not in {"body", "list"} and not is_generated and not source_refs:
         errors.append({"code": "missing_source_refs", "path": path, "id": node_id})
     if source_refs is not None and not isinstance(source_refs, list):
         errors.append({"code": "invalid_source_refs", "path": path, "id": node_id})

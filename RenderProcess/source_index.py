@@ -27,15 +27,21 @@ def build_source_index(word_doc: Any, render_doc: Dict[str, Any]) -> SourceIndex
         if ref.startswith("word-paragraph:"):
             number = _parse_int_ref(ref)
             if number is not None:
-                index.paragraphs[ref] = word_doc.Paragraphs(number)
+                target = _safe_get(lambda: word_doc.Paragraphs(number))
+                if target is not None:
+                    index.paragraphs[ref] = target
         elif ref.startswith("paragraph:"):
             number = _parse_int_ref(ref)
             if number is not None:
-                index.paragraphs[ref] = word_doc.Paragraphs(number + 1)
+                target = _safe_get(lambda: word_doc.Paragraphs(number + 1))
+                if target is not None:
+                    index.paragraphs[ref] = target
         elif ref.startswith("table:"):
             number = _parse_int_ref(ref)
             if number is not None:
-                index.tables[ref] = word_doc.Tables(number + 1)
+                target = _safe_get(lambda: word_doc.Tables(number + 1))
+                if target is not None:
+                    index.tables[ref] = target
         elif ref.startswith("image:"):
             index.images[ref] = _resolve_image(word_doc, ref)
 
@@ -72,5 +78,12 @@ def _resolve_image(word_doc: Any, ref: str) -> Optional[Any]:
             return None
     try:
         return word_doc.InlineShapes(int(image_id) + 1)
+    except Exception:
+        return None
+
+
+def _safe_get(factory):
+    try:
+        return factory()
     except Exception:
         return None

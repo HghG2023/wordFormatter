@@ -1,13 +1,16 @@
+from __future__ import annotations
+
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from core.json_utils import load_styles, read_json, write_json
+from FormatProcess.style_resolver import normalize_semantic_type, semantic_from_style
 from .tree_models import DocumentNode, DocumentTree, SectionNode
 
 
 HEADING_PREFIX = "heading_"
-CAPTION_TYPES = {"figure", "image", "table"}
+CAPTION_TYPES = {"figure", "image", "table", "formula"}
 
 
 def build_document_tree_from_file(
@@ -23,9 +26,8 @@ def build_document_tree_from_file(
 
 
 def build_document_tree(recognize_data: Dict[str, Any], source_path: Optional[str] = None) -> DocumentTree:
-    metadata = _build_metadata(recognize_data, source_path)
     tree = DocumentTree(
-        metadata=metadata,
+        metadata=_build_metadata(recognize_data, source_path),
         style_library=_build_style_library(),
         numbering_library={},
         asset_library=_build_asset_library(recognize_data),
@@ -37,6 +39,8 @@ def build_document_tree(recognize_data: Dict[str, Any], source_path: Optional[st
     heading_stack: List[Tuple[int, DocumentNode]] = []
     image_cursor = 0
     table_cursor = 0
+    consumed_assets: Dict[str, Set[str]] = {"images": set(), "tables": set(), "formulas": set()}
+    list_state: Dict[str, Optional[DocumentNode]] = {"node": None, "parent": None}
 
     for paragraph in recognize_data.get("paragraphs", []):
         text = (paragraph.get("clean_text") or paragraph.get("text") or "").strip()
@@ -45,9 +49,9 @@ def build_document_tree(recognize_data: Dict[str, Any], source_path: Optional[st
 
         semantic_type = _semantic_type(paragraph)
         if semantic_type.startswith(HEADING_PREFIX):
-            level = _heading_level(semantic_type)
-            node = _node_from_paragraph("heading", paragraph, text, level=level)
+            node = _node_from_paragraph("heading", paragraph, text, level=_heading_level(semantic_type))
             _append_heading(body, heading_stack, node, tree.audit_log)
+            _reset_list_state(list_state)
             continue
 
         parent = heading_stack[-1][1] if heading_stack else body
@@ -55,15 +59,18 @@ def build_document_tree(recognize_data: Dict[str, Any], source_path: Optional[st
 
         if paragraph.get("has_image"):
             image_ref, image_cursor = _next_asset_ref(tree.asset_library.get("images", []), image_cursor)
+            if image_ref:
+                consumed_assets["images"].add(image_ref)
             image_node = _node_from_paragraph(
                 "figure",
                 paragraph,
-                text if text == "/" else "",
+                "" if text == "/" else text,
                 attrs={"asset_ref": image_ref} if image_ref else {},
             )
             if image_ref:
                 image_node.source_refs.append(image_ref)
             parent.children.append(image_node)
+            _reset_list_state(list_state)
             emitted_media = True
 
         if paragraph.get("has_math"):
@@ -71,34 +78,47 @@ def build_document_tree(recognize_data: Dict[str, Any], source_path: Optional[st
                 tree.asset_library.get("formulas", []),
                 paragraph.get("index"),
             )
+            consumed_assets["formulas"].update(formula_refs)
             formula_node = _node_from_paragraph("formula", paragraph, text, attrs={"formula_refs": formula_refs})
             formula_node.source_refs.extend(formula_refs)
             parent.children.append(formula_node)
+            _reset_list_state(list_state)
             continue
 
         if semantic_type in CAPTION_TYPES:
+            caption_type = "figure" if semantic_type in {"figure", "image"} else semantic_type
             caption_node = _node_from_paragraph(
                 "caption",
                 paragraph,
                 text,
-                attrs={"caption_type": "figure" if semantic_type in {"figure", "image"} else "table"},
+                attrs={"caption_type": caption_type},
             )
             parent.children.append(caption_node)
-            if semantic_type == "table":
+
+            if caption_type == "table":
                 table_ref, table_cursor = _next_asset_ref(tree.asset_library.get("tables", []), table_cursor)
                 if table_ref:
-                    table_node = DocumentNode(
-                        id=f"table-{table_cursor}",
-                        type="table",
-                        source_refs=[table_ref],
-                        attrs={"asset_ref": table_ref, "caption_ref": caption_node.id},
+                    consumed_assets["tables"].add(table_ref)
+                    parent.children.append(
+                        DocumentNode(
+                            id=f"table-{table_cursor}",
+                            type="table",
+                            source_refs=[table_ref],
+                            attrs={"asset_ref": table_ref, "caption_ref": caption_node.id},
+                        )
                     )
-                    parent.children.append(table_node)
+            _reset_list_state(list_state)
             continue
 
         if text and not (emitted_media and text == "/"):
-            parent.children.append(_node_from_paragraph("paragraph", paragraph, text))
+            if _is_list_item(paragraph):
+                list_node = _ensure_list_node(parent, paragraph, list_state)
+                list_node.children.append(_node_from_paragraph("list_item", paragraph, text))
+            else:
+                _reset_list_state(list_state)
+                parent.children.append(_node_from_paragraph("paragraph", paragraph, text))
 
+    _append_unconsumed_assets(body, tree.asset_library, consumed_assets, tree.audit_log)
     return tree
 
 
@@ -111,6 +131,8 @@ def _build_metadata(data: Dict[str, Any], source_path: Optional[str]) -> Dict[st
             "tree_version": "document-tree-v1",
             "processing_stage": "BuildTree",
             "total_formulas": len(data.get("formulas", [])),
+            "total_tables": len(data.get("tables", [])),
+            "total_images": len(data.get("images", [])),
         }
     )
     return raw_metadata
@@ -161,26 +183,15 @@ def _build_asset_library(data: Dict[str, Any]) -> Dict[str, Any]:
 def _semantic_type(paragraph: Dict[str, Any]) -> str:
     rule_type = paragraph.get("rule_matched_style")
     if rule_type:
-        return rule_type
-    set_style = paragraph.get("set_style", "")
-    if "GS1" in set_style or "Heading 1" in set_style:
-        return "heading_1"
-    if "GS2" in set_style or "Heading 2" in set_style:
-        return "heading_2"
-    if "GS3" in set_style or "Heading 3" in set_style:
-        return "heading_3"
-    if "GS4" in set_style or "Heading 4" in set_style:
-        return "heading_4"
-    if "表" in set_style or "table" in set_style.lower():
-        return "table"
-    if "图" in set_style or "figure" in set_style.lower() or "image" in set_style.lower():
-        return "figure"
-    return "paragraph"
+        semantic = normalize_semantic_type(rule_type)
+        if semantic:
+            return semantic
+    return semantic_from_style(paragraph.get("set_style", ""), fallback="paragraph")
 
 
 def _heading_level(semantic_type: str) -> int:
     try:
-        return int(semantic_type.replace(HEADING_PREFIX, ""))
+        return max(1, min(6, int(semantic_type.replace(HEADING_PREFIX, ""))))
     except ValueError:
         return 1
 
@@ -191,18 +202,22 @@ def _append_heading(
     node: DocumentNode,
     audit_log: List[Dict[str, Any]],
 ) -> None:
-    level = node.level or 1
+    original_level = node.level or 1
+    level = original_level
+    if not heading_stack and level > 1:
+        level = 1
+        node.level = level
+        node.attrs["original_level"] = original_level
+        audit_log.append(_heading_repair_audit(node.id, original_level, level, "Heading started below level 1."))
+
     if heading_stack and level > heading_stack[-1][0] + 1:
+        repaired_level = heading_stack[-1][0] + 1
+        node.level = repaired_level
+        node.attrs["original_level"] = original_level
         audit_log.append(
-            {
-                "level": "warning",
-                "code": "heading_level_jump",
-                "message": "Heading level jumped; original level was preserved.",
-                "node_id": node.id,
-                "from_level": heading_stack[-1][0],
-                "to_level": level,
-            }
+            _heading_repair_audit(node.id, original_level, repaired_level, "Heading level jumped and was repaired.")
         )
+        level = repaired_level
 
     while heading_stack and heading_stack[-1][0] >= level:
         heading_stack.pop()
@@ -232,6 +247,7 @@ def _node_from_paragraph(
         "set_style": paragraph.get("set_style"),
         "rule_matched_style": paragraph.get("rule_matched_style"),
         "list_string": paragraph.get("list_string"),
+        "semantic_type": _semantic_type(paragraph),
     }
     if attrs:
         node_attrs.update(attrs)
@@ -261,3 +277,89 @@ def _formula_refs_for_paragraph(formulas: List[Dict[str, Any]], para_index: Any)
         if formula.get("para_index") == para_index and formula.get("ref"):
             refs.append(formula["ref"])
     return refs
+
+
+def _is_list_item(paragraph: Dict[str, Any]) -> bool:
+    return bool(str(paragraph.get("list_string") or "").strip())
+
+
+def _ensure_list_node(
+    parent: DocumentNode,
+    paragraph: Dict[str, Any],
+    list_state: Dict[str, Optional[DocumentNode]],
+) -> DocumentNode:
+    current = list_state.get("node")
+    if current is not None and list_state.get("parent") is parent:
+        return current
+
+    index = paragraph.get("index", len(parent.children))
+    list_node = DocumentNode(
+        id=f"list-{index}",
+        type="list",
+        source_refs=[],
+        attrs={
+            "list_type": "ordered" if any(ch.isdigit() for ch in str(paragraph.get("list_string") or "")) else "bullet",
+            "generated": True,
+        },
+    )
+    parent.children.append(list_node)
+    list_state["node"] = list_node
+    list_state["parent"] = parent
+    return list_node
+
+
+def _reset_list_state(list_state: Dict[str, Optional[DocumentNode]]) -> None:
+    list_state["node"] = None
+    list_state["parent"] = None
+
+
+def _append_unconsumed_assets(
+    body: DocumentNode,
+    asset_library: Dict[str, Any],
+    consumed_assets: Dict[str, Set[str]],
+    audit_log: List[Dict[str, Any]],
+) -> None:
+    for table in asset_library.get("tables", []):
+        ref = table.get("ref")
+        if ref and ref not in consumed_assets["tables"]:
+            node = DocumentNode(
+                id=f"table-orphan-{table.get('index', len(body.children))}",
+                type="table",
+                source_refs=[ref],
+                attrs={"asset_ref": ref, "generated": True},
+            )
+            body.children.append(node)
+            audit_log.append(_orphan_asset_audit(node.id, ref, "table"))
+
+    for image in asset_library.get("images", []):
+        ref = image.get("ref")
+        if ref and ref not in consumed_assets["images"]:
+            node = DocumentNode(
+                id=f"figure-orphan-{image.get('image_id') or image.get('shape_id', len(body.children))}",
+                type="figure",
+                source_refs=[ref],
+                attrs={"asset_ref": ref, "generated": True},
+            )
+            body.children.append(node)
+            audit_log.append(_orphan_asset_audit(node.id, ref, "figure"))
+
+
+def _heading_repair_audit(node_id: str, from_level: int, to_level: int, message: str) -> Dict[str, Any]:
+    return {
+        "level": "warning",
+        "code": "heading_level_repaired",
+        "message": message,
+        "node_id": node_id,
+        "from_level": from_level,
+        "to_level": to_level,
+    }
+
+
+def _orphan_asset_audit(node_id: str, ref: str, asset_type: str) -> Dict[str, Any]:
+    return {
+        "level": "warning",
+        "code": "orphan_asset_attached",
+        "message": f"Unreferenced {asset_type} asset was attached to the document body.",
+        "node_id": node_id,
+        "source_ref": ref,
+    }
