@@ -1,0 +1,51 @@
+{
+  "name": "default",
+  "version": "1.0",
+  "styles": {
+    "heading.level_1": "Heading 1",
+    "heading.level_2": "Heading 2",
+    "heading.level_3": "Heading 3",
+    "paragraph.normal": "Normal",
+    "caption.figure": "Caption",
+    "caption.table": "Caption",
+    "caption.formula": "Caption",
+    "table.normal": "Table Grid",
+    "reference.normal": "Normal",
+    "appendix.normal": "Heading 1"
+  },
+  "numbering": {
+    "heading_formats": {
+      "1": "{n}",
+      "2": "{n}",
+      "3": "{n}"
+    },
+    "asset_formats": {
+      "figure": "图{n}",
+      "table": "表{n}",
+      "formula": "({n})"
+    },
+    "reset_assets_by_chapter": true
+  },
+  "layout": {
+    "page_break_before_heading_1": false,
+    "keep_heading_with_next": true,
+    "keep_caption_with_asset": true,
+    "fit_images_to_page_width": true,
+    "max_image_width_inches": 6.0,
+    "repeat_table_header": true,
+    "insert_toc": false
+  },
+  "toc": {
+    "enabled": false,
+    "levels": "1-3"
+  },
+  "header_footer": {
+    "enabled": false,
+    "source": "none"
+  },
+  "validation_rules": {
+    "require_toc": false,
+    "require_header_footer": false,
+    "fail_on_missing_style": false
+  }
+}

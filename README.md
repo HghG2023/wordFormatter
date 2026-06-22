@@ -1,90 +1,152 @@
-# wordFormatter V1
+# Enterprise Document Engine
 
-Enterprise document structure recovery and automatic Word layout engine.
+企业级智能文档结构恢复与自动排版引擎。项目目标不是简单套 Word 样式，而是把 DOCX/TXT/Markdown/PDF/OCR 输入编译为可追踪的结构事实层和渲染执行计划，再生成标准化 Word/PDF 与质量报告。
 
-V1 turns the existing experiment pipeline into a runnable product skeleton:
-
-- DOCX extraction through Word COM into `raw_document.json`
-- rule-first structure recognition, with optional AI fallback
-- repaired `DocumentTree` and executable `RenderTree` intermediate artifacts
-- in-place DOCX rendering with template/fallback style application
-- optional PDF export through Microsoft Word
-- quality report, HTML review report, audit log, and batch summary
-
-## Requirements
-
-- Windows with Microsoft Word installed
-- Python 3.10+
-- Dependencies from `requirements.txt`
-
-Install:
+## 安装
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+pip install -e .[dev]
 ```
 
-## Single Document
+当前测试环境已验证 Python 3.9 可运行。
+
+## 快速开始
 
 ```powershell
-python main.py "C:\path\to\input.docx" --output-dir output
+python -m document_engine.cli.main process `
+  --input examples/input/demo.docx `
+  --output output `
+  --mode inplace
 ```
 
-By default the structure recognizer runs offline with rules only. Enable AI explicitly:
+默认识别模式是 `AI + 规则`。如果 AI API key 缺失或调用失败，任务会直接失败并写入 `audit_log.json` / `run_result.json`。需要显式纯规则模式时：
 
 ```powershell
-python main.py "C:\path\to\input.docx" --use-ai
+$env:PYTHONPATH='src'
+python -m document_engine.cli.main process `
+  --input examples/input/demo.docx `
+  --output output `
+  --mode inplace `
+  --recognition-mode rules
 ```
 
-AI provider configuration and API key lookup remain in `StructuralAnalysis/AiRecog/config_ai.yaml`,
-`StructuralAnalysis/AiRecog/AImanger.py`, environment variables, and the local `.env` file. V1 keeps this
-interface intact; the default product path does not require AI.
+## 输入输出
 
-Skip PDF when Word PDF export is not needed:
+当前输入：
+
+- DOCX: 主要输入，使用 `python-docx` fallback。
+- TXT / Markdown: 轻量文本输入。
+- OCR JSON: 轻量文本块输入。
+- PDF: 已有接口和审计占位，完整解析在 roadmap 中。
+
+`--output` 是输出根目录。每次运行都会创建独立运行目录：
+
+```text
+<output_root>/<input_stem>_<YYYYMMDD_HHMMSS>/
+```
+
+每次运行输出：
+
+- `raw_document.json`
+- `recognize.json`
+- `tree.json`
+- `render.json`
+- `render_report.json`
+- `quality_report.json`
+- `quality_report.html`
+- `audit_log.json`
+- `styled.docx`
+- `run_result.json`
+
+## 中间产物
+
+- `RawDocument`: 原始事实层，保存段落、表格、图片、公式候选、样式、位置和 metadata。
+- `DocumentTree`: 结构事实层，保存标题、正文、图表、题注、引用、章节归属和 source refs。
+- `RenderTree`: 执行计划层，保存模板样式、编号、布局和 RenderOperation。
+
+所有核心中间产物都可保存为 JSON，并可重新加载。
+
+## 模板配置
+
+默认 DOCX 模板包固定为：
+
+- `FormatProcess/tamplates/tamplate.docx`
+- `FormatProcess/tamplates/styles.json`
+- `FormatProcess/tamplates/reflection.json`
+
+如果该目录未来存在 `template.docx`，优先使用 `template.docx`；否则保持兼容使用现有 `tamplate.docx`。不移动、不重命名旧目录。
+
+模板输入支持两种：
+
+- DOCX 模板包：目录输入，使用模板 DOCX 复制样式，并读取相关 JSON。
+- JSON profile：单个完整 JSON 文件，不复制 Word 样式，只定义逻辑映射和规则。
+
+JSON profile 顶层字段包括：
+
+- `styles`
+- `numbering`
+- `layout`
+- `toc`
+- `header_footer`
+- `validation_rules`
+
+缺失样式不会静默失败，会进入 `render_report.json` 和 `quality_report.json`。
+
+## 批处理
 
 ```powershell
-python main.py "C:\path\to\input.docx" --skip-pdf
+python -m document_engine.cli.main process `
+  --input examples/input `
+  --output output `
+  --mode inplace `
+  --batch `
+  --recognition-mode rules
 ```
 
-## Batch Processing
+批处理会生成 `batch_summary.json`，单个文件失败不会阻断整体任务。
+
+## 测试
 
 ```powershell
-python main.py "C:\path\to\docx-folder" --batch --output-dir output
+pytest
 ```
 
-Each document gets an isolated run directory. A `batch_summary.json` is written under the output directory.
+当前测试覆盖：
 
-## V1 Artifacts
+- RawDocument 序列化
+- 标题识别
+- 题注识别
+- DocumentTree 构建与校验
+- NumberingEngine
+- TemplateProfile 加载
+- RenderTree 生成
+- QualityChecker
+- DOCX 端到端集成
+- 旧树/渲染/质量链路兼容测试
 
-For each run, the engine writes:
+## 当前支持能力
 
-- `extract.json`: raw document snapshot
-- `recognize.json`: recognized paragraph structure
-- `tree.json`: semantic `DocumentTree`
-- `render.json`: executable `RenderTree`
-- `render_report.json` and `render_errors.json`: Word operation results
-- `styled.docx`: formatted Word output
-- `pdf.pdf`: optional PDF output
-- `quality_report.json` and `quality_report_html.html`: review and acceptance report
-- `audit_log.json`: run metadata and error trace
+- DOCX -> RawDocument -> Recognition -> DocumentTree -> RenderTree -> styled.docx 闭环。
+- 默认 AI+规则识别，显式 `--recognition-mode rules` 可纯规则运行。
+- 规则识别标题、图题、表题、公式编号候选和特殊区域。
+- 标题层级跳变修复。
+- caption 与最近图/表/公式目标绑定。
+- 标题、图、表、公式编号。
+- in-place 和 rebuild 两种 DOCX 渲染模式。
+- 固定 DOCX 模板包样式复制和 JSON profile 输入。
+- render_report 和 quality_report 记录失败、跳过、unsupported 和低置信度问题。
 
-Runtime outputs are ignored by Git through `output/`.
+## 未完成能力
 
-## Tree And Style Strategy
+- PDF 高保真解析。
+- DOCX 混排对象真实顺序的完整恢复。
+- Word TOC / REF / SEQ / PAGEREF 字段插入。
+- 页眉页脚、分节、奇偶页规则。
+- 图片精确回写和复杂表格跨页控制。
+- Word COM 高保真后端接入新包。
+- 100/300/1000 页大文档性能基线。
 
-The current engine focuses on deterministic tree recovery and template-safe style application:
-
-- repairs illegal heading jumps so the heading tree remains traversable
-- represents generated list containers, list items, figures, tables, formulas, and captions explicitly
-- binds captions both before and after assets, then stores bindings in `caption_library`
-- attaches otherwise orphaned tables/images to the document body with audit warnings
-- resolves semantic styles through configurable candidate names, for example `["标题 1", "Heading 1", "GS1"]`
-- rewrites structural text for headings/captions by default, but does not rewrite normal paragraph or list text
-- falls back to style-only rendering when the WordRenderer path cannot complete
-
-Run non-COM validation:
-
-```powershell
-python -m unittest discover -s tests
-```
+详见 `docs/development_roadmap.md`。

@@ -31,6 +31,7 @@ dist/
 
 # Runtime output
 output/
+examples/output/
 *.log
 
 # Local/editor files
