@@ -11,7 +11,7 @@ Status: completed in this pass.
 - Add CLI command:
 
 ```powershell
-python -m document_engine.cli.main process --input examples/input/demo.docx --template examples/templates/default --output examples/output/demo_result --mode inplace
+python -m document_engine.cli.main process --input path\to\input.docx --template examples/templates/default/template_profile.json --output output --mode inplace
 ```
 
 ## Phase 2: Fidelity Upgrade
@@ -20,7 +20,7 @@ Status: next.
 
 - Preserve true DOCX body order across paragraphs, tables, images, formulas, section breaks, fields, bookmarks, headers, and footers.
 - Add OOXML operation executor for repeat table header, TOC, REF, SEQ, PAGEREF, header, footer, and section breaks.
-- Add optional Word COM renderer backend with safe process cleanup.
+- Add high-fidelity renderer backends under `src/document_engine/renderer` with safe process cleanup when external engines are used.
 
 ## Phase 3: Template Center
 
@@ -43,4 +43,3 @@ Status: initial.
 
 - Current batch processor isolates each document and writes `batch_summary.json`.
 - Next: add resumable stage execution, retry policy, per-stage timing, memory baseline, and failure recovery.
-

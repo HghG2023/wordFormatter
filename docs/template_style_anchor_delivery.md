@@ -30,7 +30,7 @@ python -m document_engine.cli.main build-template `
 
 ```powershell
 python -m document_engine.cli.main process `
-  --input examples/input/demo.docx `
+  --input path\to\input.docx `
   --template tpl_xxxxxxxx_contract_xxxxxxxx `
   --template-type template-uid `
   --template-repository template_repository `

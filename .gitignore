@@ -44,6 +44,7 @@ Thumbs.db
 # Office temporary files
 ~$*.doc
 ~$*.docx
+*.docx
 *.tmp
 *.bak
 

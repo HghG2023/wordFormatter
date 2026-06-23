@@ -13,7 +13,7 @@ pip install -e .[dev]
 
 ```powershell
 python -m document_engine.cli.main process `
-  --input examples/input/demo.docx `
+  --input path\to\input.docx `
   --output output `
   --mode inplace
 ```
@@ -22,7 +22,7 @@ python -m document_engine.cli.main process `
 
 ```powershell
 python -m document_engine.cli.main process `
-  --input examples/input/demo.docx `
+  --input path\to\input.docx `
   --output output `
   --mode inplace `
   --recognition-mode rules
