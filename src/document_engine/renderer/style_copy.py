@@ -5,8 +5,6 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
-from FormatProcess.style_resolver import split_style_candidates
-
 
 def copy_template_styles_into_docx(
     target_docx: str | Path,
@@ -24,23 +22,9 @@ def copy_template_styles_into_docx(
     if not target.exists():
         return _report("failed", None, f"Target DOCX does not exist: {target}", [], names, names, time.perf_counter() - started)
 
-    try:
-        from FormatProcess.style_applier import StyleApplier
-
-        with StyleApplier(str(target), str(template)) as applier:
-            applier.copy_template_styles(names or None)
-            saved = applier.save_and_cleanup(str(target))
-        if saved:
-            return _report("success", "word-com-or-style-applier-fallback", "", names, [], [], time.perf_counter() - started)
-    except Exception as exc:
-        fallback_report = _copy_styles_via_docx(target, template, names)
-        fallback_report["previous_error"] = str(exc)
-        fallback_report["duration_seconds"] = round(time.perf_counter() - started, 4)
-        return fallback_report
-
-    fallback_report = _copy_styles_via_docx(target, template, names)
-    fallback_report["duration_seconds"] = round(time.perf_counter() - started, 4)
-    return fallback_report
+    report = _copy_styles_via_docx(target, template, names)
+    report["duration_seconds"] = round(time.perf_counter() - started, 4)
+    return report
 
 
 def _copy_styles_via_docx(target_docx: Path, template_docx: Path, style_names: List[str]) -> Dict[str, Any]:
@@ -99,6 +83,11 @@ def _split_style_names(values: Iterable[str]) -> List[str]:
             if text and text not in names:
                 names.append(text)
     return names
+
+
+def split_style_candidates(value: str) -> List[str]:
+    text = str(value or "")
+    return [part.strip() for part in text.replace("，", ",").split(",") if part.strip()]
 
 
 def _wanted_names(style_names: List[str]) -> set[str]:

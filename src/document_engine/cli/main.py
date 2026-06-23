@@ -15,7 +15,7 @@ from document_engine.recognition.recognizer import recognize_document, save_reco
 from document_engine.renderer.word_renderer import render_word
 from document_engine.render_tree.builder import build_render_tree
 from document_engine.render_tree.serializer import save_render_tree
-from document_engine.template.loader import load_template_bundle
+from document_engine.template.loader import DEFAULT_TEMPLATE_PROFILE, load_template_bundle
 from document_engine.template_style.builder import DEFAULT_REQUIRED_SEMANTIC_IDS, build_template_anchors
 from document_engine.tree.builder import build_document_tree
 from document_engine.tree.serializer import save_document_tree
@@ -29,7 +29,7 @@ def process_one(
     output: str | Path | None = None,
     mode: str = "inplace",
     template_type: str = "auto",
-    recognition_mode: str = "ai_rules",
+    recognition_mode: str = "rules",
     output_docx: bool = True,
     output_pdf: bool = False,
     save_intermediate: bool = True,
@@ -124,7 +124,7 @@ def process_one(
         "finished_at": finished_at,
         "recognition_mode": recognition_mode,
         "ai_status": ai_status_result,
-        "template_source": str(template_bundle.source_path) if template_bundle else str(template) if template else "FormatProcess/tamplates",
+        "template_source": str(template_bundle.source_path) if template_bundle else str(template) if template else str(DEFAULT_TEMPLATE_PROFILE),
         "template_type": template_bundle.source_type if template_bundle else template_type,
         "template_docx": str(template_bundle.template_docx) if template_bundle and template_bundle.template_docx else None,
         "template_uid": template_bundle.template_uid if template_bundle else None,
@@ -155,7 +155,7 @@ def build_parser() -> argparse.ArgumentParser:
     process.add_argument("--output", default="output")
     process.add_argument("--delivery")
     process.add_argument("--mode", choices=["inplace", "rebuild"], default="inplace")
-    process.add_argument("--recognition-mode", choices=["ai_rules", "rules"], default="ai_rules")
+    process.add_argument("--recognition-mode", choices=["rules", "ai_rules"], default="rules")
     process.add_argument("--output-docx", action="store_true", default=True)
     process.add_argument("--output-pdf", action="store_true")
     process.add_argument("--save-intermediate", action="store_true", default=True)

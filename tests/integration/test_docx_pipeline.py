@@ -44,7 +44,7 @@ def test_timestamped_output_directories_do_not_overwrite(tmp_path):
     assert Path(second["run_dir"]).exists()
 
 
-def test_default_ai_rules_failure_writes_run_result(tmp_path, monkeypatch):
+def test_explicit_ai_rules_failure_writes_run_result(tmp_path, monkeypatch):
     input_docx = tmp_path / "input.docx"
     doc = Document()
     doc.add_paragraph("第一章 绪论")
@@ -54,7 +54,13 @@ def test_default_ai_rules_failure_writes_run_result(tmp_path, monkeypatch):
         raise AIRecognitionError("missing key")
 
     monkeypatch.setattr("document_engine.recognition.recognizer.classify_with_ai", fail_ai)
-    result = process_one(input_docx, "examples/templates/default_template_profile.json", tmp_path / "runs", mode="inplace")
+    result = process_one(
+        input_docx,
+        "examples/templates/default_template_profile.json",
+        tmp_path / "runs",
+        mode="inplace",
+        recognition_mode="ai_rules",
+    )
 
     assert result["status"] == "failed"
     assert result["ai_status"]["status"] == "failed"
@@ -71,6 +77,7 @@ def test_default_template_bundle_records_style_copy(tmp_path):
 
     result = process_one(input_docx, None, tmp_path / "runs", mode="inplace", recognition_mode="rules")
 
-    assert result["template_type"] == "docx-bundle"
+    assert result["template_type"] == "json-profile"
     render_report = (Path(result["run_dir"]) / "render_report.json").read_text(encoding="utf-8")
     assert "style_copy" in render_report
+    assert "skipped" in render_report

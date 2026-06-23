@@ -24,10 +24,11 @@ Input Adapter
 - `renderer`: backend executors for in-place and rebuild DOCX output.
 - `quality`: acceptance and review reports.
 
+`src/document_engine` is the only mainline implementation. New product code should extend these packages and must not call the historical root-level pipeline or old processing directories.
+
 ## Current Backends
 
 - DOCX input: `python-docx` fallback.
 - DOCX output: in-place copy plus supported paragraph/table operations, or rebuild mode.
 - PDF output: interface reserved.
-- Word COM: legacy implementation remains available in old directories and should be bridged into the new backend next.
-
+- Word COM: not part of the mainline backend. A future high-fidelity backend must be implemented under `src/document_engine/renderer`.

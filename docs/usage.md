@@ -18,7 +18,7 @@ python -m document_engine.cli.main process `
   --mode inplace
 ```
 
-默认使用 `AI + 规则` 识别。AI 不可用时任务失败。显式纯规则模式：
+默认使用纯规则 `rules` 识别。显式指定规则模式：
 
 ```powershell
 python -m document_engine.cli.main process `
@@ -28,7 +28,7 @@ python -m document_engine.cli.main process `
   --recognition-mode rules
 ```
 
-未传 `--template` 时固定使用 `FormatProcess/tamplates` 模板包。
+未传 `--template` 时使用主线默认 profile：`examples/templates/default/template_profile.json`。
 
 输出目录格式：
 

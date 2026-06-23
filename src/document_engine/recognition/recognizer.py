@@ -11,7 +11,7 @@ from .rules import RecognitionResult, classify_text
 from .llm_fallback import AIRecognitionError, classify_with_ai
 
 
-def recognize_document(raw_document: RawDocument, recognition_mode: str = "ai_rules") -> Dict[str, object]:
+def recognize_document(raw_document: RawDocument, recognition_mode: str = "rules") -> Dict[str, object]:
     results: List[RecognitionResult] = []
     review_list = []
     ai_items: List[Dict[str, Any]] = []

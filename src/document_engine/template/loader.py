@@ -11,7 +11,7 @@ from document_engine.template_style.builder import DEFAULT_REQUIRED_SEMANTIC_IDS
 from document_engine.template_style.repository import TemplateRepository
 
 
-DEFAULT_TEMPLATE_DIR = Path("FormatProcess") / "tamplates"
+DEFAULT_TEMPLATE_PROFILE = Path("examples") / "templates" / "default" / "template_profile.json"
 
 
 def load_template_profile(path: str | Path) -> TemplateProfile:
@@ -23,7 +23,7 @@ def load_default_template_bundle(
     template_repository: str | Path = "template_repository",
 ) -> TemplateBundle:
     root = Path(project_root or ".").resolve()
-    return load_template_bundle(root / DEFAULT_TEMPLATE_DIR, template_type="docx-bundle", template_repository=template_repository)
+    return load_template_bundle(root / DEFAULT_TEMPLATE_PROFILE, template_type="json-profile", template_repository=template_repository)
 
 
 def load_template_bundle(
@@ -59,28 +59,20 @@ def _load_docx_bundle(source: Path, template_repository: str | Path = "template_
         raise FileNotFoundError(f"Template bundle directory does not exist: {source}")
 
     template_docx = _find_template_docx(source)
-    style_mapping = _read_json(source / "styles.json") if (source / "styles.json").exists() else {}
-    reflection = _read_json(source / "reflection.json") if (source / "reflection.json").exists() else {}
-
-    if (source / "template_profile.json").exists():
-        data = _read_json(source / "template_profile.json")
-    else:
-        data = _profile_from_legacy_bundle(source, style_mapping)
+    profile_path = source / "template_profile.json"
+    if not profile_path.exists():
+        raise FileNotFoundError(f"Template bundle must contain template_profile.json: {source}")
+    data = _read_json(profile_path)
 
     for name in ["numbering", "layout", "toc", "header_footer", "validation_rules"]:
         part = source / f"{name}.json"
         if part.exists():
             data[name] = _read_json(part)
 
-    data.setdefault("styles", {}).update(
-        {key: value for key, value in normalize_legacy_styles_json(style_mapping).items() if key not in data.get("styles", {})}
-    )
     _fill_profile_defaults(data)
     bundle = TemplateBundle(
         profile=TemplateProfile.from_dict(data),
         template_docx=template_docx,
-        style_mapping=style_mapping,
-        reflection=reflection,
         source_type="docx-bundle",
         source_path=source,
     )
@@ -91,8 +83,8 @@ def _load_docx_bundle(source: Path, template_repository: str | Path = "template_
         bundle.anchor_mapping_path = Path(result["mapping_path"])
         bundle.validation_report_path = Path(result["validation_report_path"])
     except Exception:
-        # Keep legacy docx-bundle behavior available; callers still receive validation failures
-        # through the explicit build-template command.
+        # Anchor caching is best-effort here; the explicit build-template command remains
+        # the validation boundary for template governance.
         pass
     return bundle
 
@@ -133,81 +125,6 @@ def _load_json_profile(source: Path) -> TemplateBundle:
     )
 
 
-def normalize_legacy_styles_json(data: Dict[str, Any]) -> Dict[str, str]:
-    normalized: Dict[str, str] = {}
-    semantic_map = {
-        "heading_1": "heading.level_1",
-        "heading_2": "heading.level_2",
-        "heading_3": "heading.level_3",
-        "heading_4": "heading.level_4",
-        "heading_5": "heading.level_5",
-        "heading_6": "heading.level_6",
-        "paragraph": "paragraph.normal",
-        "table": "caption.table",
-        "image": "caption.figure",
-        "figure": "caption.figure",
-        "formula": "caption.formula",
-    }
-    for value in data.values():
-        if not isinstance(value, list) or len(value) < 3:
-            continue
-        style_name = str(value[0])
-        semantic = value[2]
-        logical_key = semantic_map.get(str(semantic))
-        if logical_key and style_name:
-            normalized[logical_key] = _append_builtin_candidates(logical_key, style_name)
-    return normalized
-
-
-def _append_builtin_candidates(logical_key: str, style_name: str) -> str:
-    additions = {
-        "heading.level_1": ["Heading 1"],
-        "heading.level_2": ["Heading 2"],
-        "heading.level_3": ["Heading 3"],
-        "heading.level_4": ["Heading 4"],
-        "heading.level_5": ["Heading 5"],
-        "heading.level_6": ["Heading 6"],
-        "paragraph.normal": ["Normal"],
-        "caption.figure": ["Caption"],
-        "caption.table": ["Caption"],
-        "caption.formula": ["Caption"],
-    }
-    candidates = [part.strip() for part in style_name.replace("，", ",").split(",") if part.strip()]
-    for candidate in additions.get(logical_key, []):
-        if candidate not in candidates:
-            candidates.append(candidate)
-    return ",".join(candidates)
-
-
-def _profile_from_legacy_bundle(source: Path, style_mapping: Dict[str, Any]) -> Dict[str, Any]:
-    return {
-        "name": source.name,
-        "version": "legacy-bundle-v1",
-        "styles": normalize_legacy_styles_json(style_mapping),
-        "numbering": {
-            "heading_formats": {"1": "{n}", "2": "{n}", "3": "{n}"},
-            "asset_formats": {"figure": "图{n}", "table": "表{n}", "formula": "({n})"},
-            "reset_assets_by_chapter": True,
-        },
-        "layout": {
-            "page_break_before_heading_1": False,
-            "keep_heading_with_next": True,
-            "keep_caption_with_asset": True,
-            "fit_images_to_page_width": True,
-            "max_image_width_inches": 6.0,
-            "repeat_table_header": True,
-            "insert_toc": False,
-        },
-        "toc": {"enabled": False, "levels": "1-3"},
-        "header_footer": {"enabled": False, "source": "template_docx"},
-        "validation_rules": {
-            "require_toc": False,
-            "require_header_footer": False,
-            "fail_on_missing_style": False,
-        },
-    }
-
-
 def _fill_profile_defaults(data: Dict[str, Any]) -> None:
     data.setdefault("name", "default")
     data.setdefault("version", "1.0")
@@ -242,11 +159,10 @@ def _fill_profile_defaults(data: Dict[str, Any]) -> None:
 
 
 def _find_template_docx(source: Path) -> Path:
-    for name in ("template.docx", "tamplate.docx"):
-        candidate = source / name
-        if candidate.exists():
-            return candidate
-    raise FileNotFoundError(f"Template bundle must contain template.docx or tamplate.docx: {source}")
+    candidate = source / "template.docx"
+    if candidate.exists():
+        return candidate
+    raise FileNotFoundError(f"Template bundle must contain template.docx: {source}")
 
 
 def _read_json(path: Path) -> Dict[str, Any]:

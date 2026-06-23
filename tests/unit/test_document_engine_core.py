@@ -8,7 +8,7 @@ from document_engine.recognition.recognizer import recognize_document
 from document_engine.recognition.rules import classify_text
 from document_engine.render_tree.builder import build_render_tree
 from document_engine.recognition.llm_fallback import AIRecognitionError
-from document_engine.template.loader import load_default_template_bundle, load_template_bundle, load_template_profile, normalize_legacy_styles_json
+from document_engine.template.loader import load_default_template_bundle, load_template_bundle, load_template_profile
 from document_engine.template.validator import validate_json_profile_data
 from document_engine.tree.builder import build_document_tree
 from document_engine.tree.validator import validate_document_tree
@@ -74,27 +74,13 @@ def test_numbering_template_render_and_quality():
     assert report["status"] in {"passed", "review_required"}
 
 
-def test_default_template_bundle_loads_legacy_template_source():
+def test_default_template_bundle_loads_mainline_json_profile():
     bundle = load_default_template_bundle()
-    assert bundle.source_type == "docx-bundle"
-    assert bundle.template_docx is not None
-    assert bundle.template_docx.name in {"template.docx", "tamplate.docx"}
+    assert bundle.source_type == "json-profile"
+    assert bundle.template_docx is None
+    assert bundle.source_path.name == "template_profile.json"
     assert bundle.profile.style_for("heading.level_1")
     assert bundle.profile.style_for("caption.figure")
-
-
-def test_legacy_styles_json_normalization():
-    data = {
-        "5": ["标题 1,GS1", "一级标题", "heading_1"],
-        "1": ["GS-正文", "正文", "paragraph"],
-        "9": ["GS-表格标题", "表题", "table"],
-        "10": ["GS-图片标题", "图题", "image"],
-    }
-    normalized = normalize_legacy_styles_json(data)
-    assert normalized["heading.level_1"] == "标题 1,GS1,Heading 1"
-    assert normalized["paragraph.normal"] == "GS-正文,Normal"
-    assert normalized["caption.table"] == "GS-表格标题,Caption"
-    assert normalized["caption.figure"] == "GS-图片标题,Caption"
 
 
 def test_json_profile_validation_reports_missing_field():

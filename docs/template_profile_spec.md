@@ -2,10 +2,10 @@
 
 Template input supports two modes:
 
-- DOCX bundle: fixed default directory `FormatProcess/tamplates`, containing `tamplate.docx`, `styles.json`, and `reflection.json`.
-- JSON profile: one complete JSON file. It does not copy Word styles.
+- JSON profile: one complete JSON file. It does not copy Word styles. This is the default mainline template mode.
+- DOCX bundle: a standard directory containing `template.docx` and `template_profile.json`.
 
-For DOCX bundles, `template.docx` is preferred when present; otherwise the legacy `tamplate.docx` is used.
+DOCX bundles do not auto-normalize historical `styles.json` mappings. Template migration should produce a first-class `template_profile.json`.
 
 ## JSON Profile Required Sections
 
@@ -77,14 +77,6 @@ Missing style mappings are not ignored. They are written into `quality_report.js
 
 `header_footer.source` must be one of `template_docx`, `json`, or `none`.
 
-## Legacy Mapping
+## Mainline Boundary
 
-`FormatProcess/tamplates/styles.json` is normalized as:
-
-- `heading_1` -> `heading.level_1`
-- `heading_2` -> `heading.level_2`
-- `heading_3` -> `heading.level_3`
-- `heading_4` -> `heading.level_4`
-- `paragraph` -> `paragraph.normal`
-- `table` -> `caption.table`
-- `image` -> `caption.figure`
+The template loader only lives under `src/document_engine/template`. Historical template folders and misspelled filenames are not compatibility inputs for the enterprise branch.

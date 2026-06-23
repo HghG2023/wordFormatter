@@ -2,6 +2,8 @@
 
 企业级智能文档结构恢复与自动排版引擎。项目目标不是简单套 Word 样式，而是把 DOCX/TXT/Markdown/PDF/OCR 输入编译为可追踪的结构事实层和渲染执行计划，再生成标准化 Word/PDF 与质量报告。
 
+当前主线工程唯一入口为 `src/document_engine`。请使用 `python -m document_engine.cli.main` 运行 CLI；根目录旧入口和历史目录不再作为产品兼容层或扩展点。
+
 ## 安装
 
 ```powershell
@@ -22,7 +24,7 @@ python -m document_engine.cli.main process `
   --mode inplace
 ```
 
-默认识别模式是 `AI + 规则`。如果 AI API key 缺失或调用失败，任务会直接失败并写入 `audit_log.json` / `run_result.json`。需要显式纯规则模式时：
+默认识别模式是纯规则 `rules`，不依赖历史 AI 兼容模块。需要显式指定时：
 
 ```powershell
 $env:PYTHONPATH='src'
@@ -71,17 +73,13 @@ python -m document_engine.cli.main process `
 
 ## 模板配置
 
-默认 DOCX 模板包固定为：
+默认模板为主线 JSON profile：
 
-- `FormatProcess/tamplates/tamplate.docx`
-- `FormatProcess/tamplates/styles.json`
-- `FormatProcess/tamplates/reflection.json`
-
-如果该目录未来存在 `template.docx`，优先使用 `template.docx`；否则保持兼容使用现有 `tamplate.docx`。不移动、不重命名旧目录。
+- `examples/templates/default/template_profile.json`
 
 模板输入支持两种：
 
-- DOCX 模板包：目录输入，使用模板 DOCX 复制样式，并读取相关 JSON。
+- DOCX 模板包：标准目录输入，必须包含 `template.docx` 和 `template_profile.json`。
 - JSON profile：单个完整 JSON 文件，不复制 Word 样式，只定义逻辑映射和规则。
 
 JSON profile 顶层字段包括：
@@ -101,7 +99,7 @@ JSON profile 顶层字段包括：
 
 ```powershell
 python -m document_engine.cli.main build-template `
-  --template FormatProcess/tamplates/tamplate.docx `
+  --template path\to\template.docx `
   --repository template_repository
 ```
 
@@ -137,12 +135,12 @@ pytest
 - RenderTree 生成
 - QualityChecker
 - DOCX 端到端集成
-- 旧树/渲染/质量链路兼容测试
+- 主线 tree/render/quality 闭环测试
 
 ## 当前支持能力
 
 - DOCX -> RawDocument -> Recognition -> DocumentTree -> RenderTree -> styled.docx 闭环。
-- 默认 AI+规则识别，显式 `--recognition-mode rules` 可纯规则运行。
+- 默认纯规则识别，`--recognition-mode ai_rules` 是主线 AI provider 的预留扩展位。
 - 规则识别标题、图题、表题、公式编号候选和特殊区域。
 - 标题层级跳变修复。
 - caption 与最近图/表/公式目标绑定。

@@ -12,7 +12,7 @@
 - `template_style.anchor_mapping`：定义 `StyleAnchor` 和 `StyleAnchorMapping`，负责 JSON 序列化。
 - `template_style.validator`：只校验 mapping，不修改 mapping。
 - `template_style.builder`：编排扫描、识别、校验、入库。
-- `renderer.style_copy`：只负责把模板样式复制到目标文档，保留 Word COM 优先和 `python-docx` fallback。
+- `renderer.style_copy`：只负责把模板样式复制到目标文档，使用主线 `python-docx` 样式 XML 后端。
 - `renderer.operation_executor`：只执行 RenderOperation，不扫描模板、不判断语义。
 
 ## CLI
@@ -21,7 +21,7 @@
 
 ```powershell
 python -m document_engine.cli.main build-template `
-  --template FormatProcess/tamplates/tamplate.docx `
+  --template path\to\template.docx `
   --repository template_repository `
   --required-semantic-ids heading.1,heading.2,heading.3,paragraph.body,caption.figure,caption.table
 ```
@@ -68,4 +68,4 @@ template_repository/
 - 缺少必需锚点时，模板构建失败。
 - 样式复制失败时，`render_report.json` 记录 backend、失败样式、候选名和 fallback 错误。
 - 渲染阶段只读取 mapping，不重新识别模板。
-- JSON profile 可保留兼容，但不能作为 Word 样式事实来源。
+- JSON profile 是默认逻辑模板；需要 Word 样式事实时必须构建标准 DOCX 模板包或模板仓库 UID。
