@@ -6,10 +6,12 @@ from typing import Any, Dict
 from docx import Document
 
 from document_engine.render_tree.schema import RenderTree
+from document_engine.template.profile import TemplateBundle
+from .style_copy import copy_template_styles_into_docx
 
 
 class DocxRebuildRenderer:
-    def render(self, render_tree: RenderTree, output_docx: str | Path) -> Dict[str, Any]:
+    def render(self, render_tree: RenderTree, output_docx: str | Path, template_bundle: TemplateBundle | None = None) -> Dict[str, Any]:
         target = Path(output_docx)
         target.parent.mkdir(parents=True, exist_ok=True)
         document = Document()
@@ -35,10 +37,15 @@ class DocxRebuildRenderer:
             except Exception as exc:
                 results.append({"operation": "rebuild_node", "node_id": node_id, "source_refs": node.source_refs, "status": "failed", "message": str(exc)})
         document.save(str(target))
+        style_copy_report = {"status": "skipped", "message": "JSON-only template or no template bundle.", "copied_styles": [], "failed_styles": []}
+        if template_bundle and template_bundle.template_docx:
+            names = template_bundle.anchor_mapping.style_candidates() if template_bundle.anchor_mapping else template_bundle.profile.styles.values()
+            style_copy_report = copy_template_styles_into_docx(target, template_bundle.template_docx, names)
         return {
             "version": "render-report-v1",
             "mode": "rebuild",
             "output_docx": str(target),
+            "style_copy": style_copy_report,
             "success_operations": sum(1 for result in results if result["status"] == "success"),
             "failed_operations": sum(1 for result in results if result["status"] == "failed"),
             "skipped_operations": 0,
@@ -52,4 +59,3 @@ def _preorder(render_tree: RenderTree, node_id: str):
     yield node_id
     for child_id in render_tree.nodes[node_id].children:
         yield from _preorder(render_tree, child_id)
-

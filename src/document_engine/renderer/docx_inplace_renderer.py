@@ -31,8 +31,10 @@ class DocxInPlaceRenderer:
             style_copy_report = copy_template_styles_into_docx(
                 target,
                 template_bundle.template_docx,
-                template_bundle.profile.styles.values(),
+                _style_candidates(template_bundle),
             )
+        elif template_bundle and template_bundle.source_type == "template-repository":
+            style_copy_report = copy_template_styles_into_docx(target, template_bundle.template_docx, _style_candidates(template_bundle))
 
         document = Document(str(target))
         indexes = {f"paragraph:{index}": paragraph for index, paragraph in enumerate(document.paragraphs)}
@@ -65,3 +67,9 @@ def _report(results: list[Dict[str, Any]], mode: str, output_docx: str, style_co
         "operations": results,
         "errors": [result for result in results if result["status"] == "failed"],
     }
+
+
+def _style_candidates(template_bundle: TemplateBundle) -> list[str]:
+    if template_bundle.anchor_mapping:
+        return template_bundle.anchor_mapping.style_candidates()
+    return list(template_bundle.profile.styles.values())

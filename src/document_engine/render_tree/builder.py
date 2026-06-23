@@ -8,13 +8,19 @@ from document_engine.layout.operations import RenderOperation
 from document_engine.numbering.engine import NumberingEngine
 from document_engine.reference.engine import ReferenceEngine
 from document_engine.template.profile import TemplateProfile
+from document_engine.template_style.anchor_detector import semantic_id_for_style_key
+from document_engine.template_style.anchor_mapping import StyleAnchorMapping
 from document_engine.tree.schema import DocumentTree
 from document_engine.tree.validator import assert_valid_document_tree
 
 from .schema import RenderNode, RenderTree
 
 
-def build_render_tree(document_tree: DocumentTree, template_profile: TemplateProfile) -> RenderTree:
+def build_render_tree(
+    document_tree: DocumentTree,
+    template_profile: TemplateProfile,
+    anchor_mapping: StyleAnchorMapping | None = None,
+) -> RenderTree:
     assert_valid_document_tree(document_tree)
     numbering = NumberingEngine(template_profile.numbering).number(document_tree)
     layout_engine = LayoutEngine(template_profile.layout)
@@ -32,7 +38,8 @@ def build_render_tree(document_tree: DocumentTree, template_profile: TemplatePro
         node = document_tree.nodes[node_id]
         level = node.metadata.get("level")
         style_key = _style_key(node.node_type, level, node.metadata)
-        style_name = template_profile.style_for(style_key) if style_key else None
+        semantic_id = semantic_id_for_style_key(style_key)
+        style_name = _style_for_node(template_profile, anchor_mapping, style_key, semantic_id)
         number = numbering.get(node.node_id, {})
         display_text = _display_text(node.node_type, node.text, number)
         operations = _base_operations(node.node_id, node.node_type, node.source_refs, style_name, display_text)
@@ -50,7 +57,7 @@ def build_render_tree(document_tree: DocumentTree, template_profile: TemplatePro
             node_type=node.node_type,
             source_refs=list(node.source_refs),
             content={"text": node.text},
-            render={"style": style_name, "style_key": style_key, "display_text": display_text, "numbering": number},
+            render={"style": style_name, "style_key": style_key, "semantic_id": semantic_id, "display_text": display_text, "numbering": number},
             layout={"level": level, **node.metadata},
             operations=operations,
             children=list(node.children),
@@ -78,6 +85,19 @@ def _style_key(node_type: str, level: int | None, metadata: Dict[str, Any]) -> s
     if node_type == "appendix":
         return "appendix.normal"
     return None
+
+
+def _style_for_node(
+    template_profile: TemplateProfile,
+    anchor_mapping: StyleAnchorMapping | None,
+    style_key: str | None,
+    semantic_id: str | None,
+) -> str | None:
+    if anchor_mapping and semantic_id and semantic_id in anchor_mapping.anchors:
+        candidates = anchor_mapping.anchors[semantic_id].style_candidates()
+        if candidates:
+            return ",".join(candidates)
+    return template_profile.style_for(style_key) if style_key else None
 
 
 def _display_text(node_type: str, text: str, number: Dict[str, Any]) -> str:
@@ -108,4 +128,3 @@ def _base_operations(node_id: str, node_type: str, source_refs: list[str], style
     if node_type in {"heading", "caption"}:
         operations.append(RenderOperation("clear_direct_formatting", source_refs, True, node_id))
     return operations
-

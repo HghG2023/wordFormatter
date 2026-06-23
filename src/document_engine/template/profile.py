@@ -4,6 +4,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict
 
+from document_engine.template_style.anchor_mapping import StyleAnchorMapping
+
 
 @dataclass
 class TemplateProfile:
@@ -44,10 +46,17 @@ class TemplateBundle:
     reflection: Dict[str, Any] = field(default_factory=dict)
     source_type: str = "json-profile"
     source_path: Path | None = None
+    template_uid: str | None = None
+    anchor_mapping: StyleAnchorMapping | None = None
+    anchor_mapping_path: Path | None = None
+    validation_report_path: Path | None = None
 
     def to_dict(self) -> Dict[str, Any]:
         data = asdict(self)
         data["template_docx"] = str(self.template_docx) if self.template_docx else None
         data["source_path"] = str(self.source_path) if self.source_path else None
+        data["anchor_mapping_path"] = str(self.anchor_mapping_path) if self.anchor_mapping_path else None
+        data["validation_report_path"] = str(self.validation_report_path) if self.validation_report_path else None
+        data["anchor_mapping"] = self.anchor_mapping.to_dict() if self.anchor_mapping else None
         data["profile"] = self.profile.to_dict()
         return data

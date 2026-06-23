@@ -95,6 +95,18 @@ JSON profile 顶层字段包括：
 
 缺失样式不会静默失败，会进入 `render_report.json` 和 `quality_report.json`。
 
+### 模板样式锚点仓库
+
+企业级模板可先构建样式锚点仓库，再在处理任务中按 `template_uid` 复用：
+
+```powershell
+python -m document_engine.cli.main build-template `
+  --template FormatProcess/tamplates/tamplate.docx `
+  --repository template_repository
+```
+
+详见 `docs/template_style_anchor_delivery.md`。
+
 ## 批处理
 
 ```powershell

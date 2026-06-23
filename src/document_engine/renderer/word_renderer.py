@@ -19,4 +19,4 @@ def render_word(
 ) -> Dict[str, Any]:
     if mode == "inplace" and input_docx:
         return DocxInPlaceRenderer().render(render_tree, input_docx, output_docx, template_bundle=template_bundle)
-    return DocxRebuildRenderer().render(render_tree, output_docx)
+    return DocxRebuildRenderer().render(render_tree, output_docx, template_bundle=template_bundle)

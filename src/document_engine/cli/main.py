@@ -16,6 +16,7 @@ from document_engine.renderer.word_renderer import render_word
 from document_engine.render_tree.builder import build_render_tree
 from document_engine.render_tree.serializer import save_render_tree
 from document_engine.template.loader import load_template_bundle
+from document_engine.template_style.builder import DEFAULT_REQUIRED_SEMANTIC_IDS, build_template_anchors
 from document_engine.tree.builder import build_document_tree
 from document_engine.tree.serializer import save_document_tree
 from document_engine.utils.file_utils import ensure_dir, timestamped_run_dir
@@ -35,6 +36,7 @@ def process_one(
     enable_review: bool = False,
     debug: bool = False,
     delivery: str | Path | None = None,
+    template_repository: str | Path = "template_repository",
 ) -> Dict[str, Any]:
     started_at = datetime.now(timezone.utc).isoformat()
     source = Path(input_path)
@@ -51,14 +53,14 @@ def process_one(
     ai_status_result: Dict[str, Any] = {"mode": recognition_mode, "status": "not_started"}
 
     try:
-        template_bundle = load_template_bundle(template, template_type=template_type, project_root=Path.cwd())
+        template_bundle = load_template_bundle(template, template_type=template_type, project_root=Path.cwd(), template_repository=template_repository)
         profile = template_bundle.profile
 
         raw_document = extract_raw_document(source)
         recognition = recognize_document(raw_document, recognition_mode=recognition_mode)
         ai_status_result = recognition.get("ai_status", ai_status_result)
         document_tree = build_document_tree(recognition)
-        render_tree = build_render_tree(document_tree, profile)
+        render_tree = build_render_tree(document_tree, profile, anchor_mapping=template_bundle.anchor_mapping)
 
         if output_docx:
             render_mode = mode if source.suffix.lower() == ".docx" else "rebuild"
@@ -125,6 +127,10 @@ def process_one(
         "template_source": str(template_bundle.source_path) if template_bundle else str(template) if template else "FormatProcess/tamplates",
         "template_type": template_bundle.source_type if template_bundle else template_type,
         "template_docx": str(template_bundle.template_docx) if template_bundle and template_bundle.template_docx else None,
+        "template_uid": template_bundle.template_uid if template_bundle else None,
+        "template_repository": str(template_repository),
+        "anchor_mapping_path": str(template_bundle.anchor_mapping_path) if template_bundle and template_bundle.anchor_mapping_path else None,
+        "validation_report_path": str(template_bundle.validation_report_path) if template_bundle and template_bundle.validation_report_path else None,
         "delivery_copies": delivery_copies,
         "artifacts": artifacts,
     }
@@ -135,10 +141,17 @@ def process_one(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Document Engine CLI")
     subparsers = parser.add_subparsers(dest="command")
+    build_template = subparsers.add_parser("build-template", help="Build and cache template style anchors.")
+    build_template.add_argument("--template", required=True)
+    build_template.add_argument("--repository", default="template_repository")
+    build_template.add_argument("--required-semantic-ids", default=",".join(DEFAULT_REQUIRED_SEMANTIC_IDS))
+    build_template.add_argument("--force", action="store_true")
+
     process = subparsers.add_parser("process", help="Process one document or a batch folder.")
     process.add_argument("--input", required=True)
     process.add_argument("--template")
-    process.add_argument("--template-type", choices=["auto", "docx-bundle", "json-profile"], default="auto")
+    process.add_argument("--template-type", choices=["auto", "docx-bundle", "json-profile", "template-uid"], default="auto")
+    process.add_argument("--template-repository", default="template_repository")
     process.add_argument("--output", default="output")
     process.add_argument("--delivery")
     process.add_argument("--mode", choices=["inplace", "rebuild"], default="inplace")
@@ -155,13 +168,35 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "build-template":
+        required = _split_csv(args.required_semantic_ids)
+        result = build_template_anchors(args.template, repository_root=args.repository, required_semantic_ids=required, force=args.force)
+        print(
+            {
+                "success": result["success"],
+                "cached": result["cached"],
+                "template_uid": result["template_uid"],
+                "mapping_path": result["mapping_path"],
+                "validation_report_path": result["validation_report_path"],
+            }
+        )
+        return 0 if result["success"] else 1
+
     if args.command != "process":
         parser.print_help()
         return 2
     if args.batch:
         from document_engine.batch.processor import process_batch
 
-        summary = process_batch(args.input, args.template, args.output, mode=args.mode, template_type=args.template_type, recognition_mode=args.recognition_mode)
+        summary = process_batch(
+            args.input,
+            args.template,
+            args.output,
+            mode=args.mode,
+            template_type=args.template_type,
+            recognition_mode=args.recognition_mode,
+            template_repository=args.template_repository,
+        )
         return 1 if summary["failed"] else 0
     result = process_one(
         args.input,
@@ -176,6 +211,7 @@ def main(argv: list[str] | None = None) -> int:
         enable_review=args.enable_review,
         debug=args.debug,
         delivery=args.delivery,
+        template_repository=args.template_repository,
     )
     return 0 if result["status"] != "failed" else 1
 
@@ -188,6 +224,10 @@ def _copy_delivery(styled_docx: Path, delivery: Path, source: Path) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(styled_docx, target)
     return target
+
+
+def _split_csv(value: str) -> list[str]:
+    return [item.strip() for item in str(value or "").replace("，", ",").split(",") if item.strip()]
 
 
 if __name__ == "__main__":
