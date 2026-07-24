@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "word-format-document-engine"
-version = "0.2.0"
-description = "Enterprise document structure recovery and automatic layout engine."
+version = "0.3.0"
+description = "Auditable enterprise DOCX semantic compiler with in-place rendering."
 requires-python = ">=3.9"
 dependencies = [
   "python-docx>=1.1",
@@ -14,8 +14,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=7.4", "pytest-cov>=4.1"]
+openai = ["openai>=1.30"]
 windows = ["pywin32>=306"]
+
+[project.scripts]
+wordformatter = "document_engine.cli.main:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

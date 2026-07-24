@@ -16,7 +16,7 @@ class QualityIssue:
     issue_id: str
     severity: str
     node_id: str | None
-    source_ref: str | None
+    source_ref: Any
     message: str
     suggestion: str
     blocking: bool = False
@@ -38,7 +38,7 @@ class QualityChecker:
         issues: List[QualityIssue] = []
         counter = 1
 
-        def add(severity: str, node_id: str | None, source_ref: str | None, message: str, suggestion: str, blocking: bool = False, **metadata: Any) -> None:
+        def add(severity: str, node_id: str | None, source_ref: Any, message: str, suggestion: str, blocking: bool = False, **metadata: Any) -> None:
             nonlocal counter
             issues.append(QualityIssue(f"Q{counter:04d}", severity, node_id, source_ref, message, suggestion, blocking, metadata or None))
             counter += 1
@@ -60,11 +60,21 @@ class QualityChecker:
                 add("warning", None, item.get("source_ref"), "Low confidence recognition result.", "Review and correct node type if needed.", False, confidence=item.get("confidence"))
 
         for node in document_tree.nodes.values():
+            if node.metadata.get("review_required"):
+                add(
+                    "warning",
+                    node.node_id,
+                    _first_ref(node.source_refs),
+                    "Semantic decision requires review.",
+                    "Review the recorded decision and repair reasons.",
+                    False,
+                    review_reasons=node.metadata.get("review_reasons", []),
+                )
             if node.node_type in {"figure", "table", "formula"} and not node.metadata.get("caption_node_id"):
                 add("warning", node.node_id, _first_ref(node.source_refs), f"{node.node_type} is missing a bound caption.", "Add or correct the nearby caption.")
 
         if render_report:
-            style_copy = render_report.get("style_copy") or {}
+            style_copy = render_report.get("style_import") or render_report.get("style_copy") or {}
             if style_copy.get("status") in {"failed", "partial"}:
                 add(
                     "error" if style_copy.get("status") == "failed" else "warning",
@@ -74,13 +84,36 @@ class QualityChecker:
                     "Verify template DOCX and style mappings.",
                     style_copy.get("status") == "failed",
                     backend=style_copy.get("backend"),
-                    failed_styles=style_copy.get("failed_styles"),
+                    failed_styles=style_copy.get("failed_styles") or style_copy.get("missing_dependencies"),
+                )
+            elif style_copy.get("status") == "blocked":
+                add(
+                    "error",
+                    None,
+                    None,
+                    "Template style import was blocked.",
+                    "Resolve style id, dependency, or numbering conflicts before delivery.",
+                    True,
+                    conflicts=style_copy.get("conflicts"),
+                    missing_dependencies=style_copy.get("missing_dependencies"),
                 )
             for result in render_report.get("operations", []):
-                if result.get("status") == "failed":
-                    add("error", result.get("node_id"), _first_ref(result.get("source_refs", [])), f"Render operation failed: {result.get('message')}", "Inspect renderer backend and template compatibility.", True, operation=result.get("operation"))
-                elif result.get("status") == "unsupported":
-                    add("warning", result.get("node_id"), _first_ref(result.get("source_refs", [])), f"Render operation unsupported: {result.get('operation')}", "Use Word COM/OOXML backend for this operation.")
+                source_ref = result.get("source_id") or _first_ref(result.get("source_refs", []))
+                if result.get("status") in {"failed", "blocked"}:
+                    add("error", result.get("node_id"), source_ref, f"Render operation failed: {result.get('message')}", "Inspect the source reference, exact style binding, and operation preconditions.", True, operation=result.get("operation"), error_code=result.get("error_code"))
+                elif result.get("status") in {"unsupported", "review_required"}:
+                    add("warning", result.get("node_id"), source_ref, f"Render operation requires review: {result.get('operation')}", "Review the operation result before delivery.")
+            integrity = render_report.get("content_integrity") or {}
+            for issue in integrity.get("issues", []):
+                add(
+                    "error",
+                    None,
+                    None,
+                    f"Content integrity check failed: {issue.get('code')}",
+                    "Compare the source and output DOCX packages and resolve the protected-content change.",
+                    bool(issue.get("blocking", True)),
+                    integrity_issue=issue,
+                )
 
         issue_dicts = [issue.to_dict() for issue in issues]
         return {
@@ -96,9 +129,17 @@ class QualityChecker:
                 "render_operations": sum(len(node.operations) for node in render_tree.nodes.values()),
                 "caption_bindings": len(render_tree.caption_library),
                 "references": len(render_tree.references),
+                "source_traceability_rate": _traceability_rate(document_tree),
             },
         }
 
 
-def _first_ref(source_refs: List[str]) -> str | None:
+def _first_ref(source_refs: List[Any]) -> Any:
     return source_refs[0] if source_refs else None
+
+
+def _traceability_rate(document_tree: DocumentTree) -> float:
+    nodes = [node for node in document_tree.nodes.values() if node.node_id != document_tree.root_id]
+    if not nodes:
+        return 1.0
+    return round(sum(1 for node in nodes if node.source_refs) / len(nodes), 6)

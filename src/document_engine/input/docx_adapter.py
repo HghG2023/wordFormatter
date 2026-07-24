@@ -1,96 +1,70 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
-from typing import Any, Dict
 
 from docx import Document
 
 from document_engine.raw.schema import RawDocument, RawItem
+from document_engine.raw.validator import validate_raw_document
+from document_engine.utils.errors import InputDocxError
+
+from .docx_block_stream import iter_docx_blocks
+from .docx_feature_extractor import extract_block_features
+from .package_inventory import inspect_docx_package, visible_text_hash
 
 
 class DocxAdapter:
-    """DOCX adapter using python-docx as a portable OOXML fallback."""
+    """High-fidelity DOCX fact adapter preserving exact body object order."""
+
+    extractor_version = "docx-extractor-v2"
 
     def extract(self, path: str | Path) -> RawDocument:
-        source = Path(path)
+        source = Path(path).resolve()
+        inventory = inspect_docx_package(source)
         document = Document(str(source))
-        raw = RawDocument(source_path=str(source), source_format="docx")
+        document_id = f"doc_{inventory['source_sha256'].split(':', 1)[-1][:16]}"
+        raw = RawDocument(
+            document_id=document_id,
+            source_path=str(source),
+            source_format="docx",
+            source_sha256=inventory["source_sha256"],
+            text_summary_hash=visible_text_hash(source),
+            extractor_version=self.extractor_version,
+            source_inventory=inventory,
+        )
 
-        for index, paragraph in enumerate(document.paragraphs):
-            text = paragraph.text or ""
-            metadata = {
-                "runs": len(paragraph.runs),
-                "has_image": any("<w:drawing" in run._element.xml or "<a:blip" in run._element.xml for run in paragraph.runs),
-                "has_math": "m:oMath" in paragraph._element.xml or "m:oMathPara" in paragraph._element.xml,
-            }
+        for block in iter_docx_blocks(document):
+            facts = extract_block_features(block, document)
             raw.items.append(
                 RawItem(
-                    source_ref=f"paragraph:{index}",
-                    raw_type="paragraph",
-                    text=text,
-                    style=_paragraph_style(paragraph),
-                    position={"index": index},
-                    metadata=metadata,
+                    source_ref=block.source_ref,
+                    raw_type=block.kind,
+                    text=facts["text"],
+                    order_index=block.source_ref.body_order,
+                    style_features=facts["style_features"],
+                    layout_features=facts["layout_features"],
+                    content_features=facts["content_features"],
+                    relationships=facts["relationships"],
+                    metadata={"legacy_ref": block.source_ref.legacy_ref},
+                    content=facts["content"],
                 )
             )
-
-        for index, table in enumerate(document.tables):
-            raw.items.append(
-                RawItem(
-                    source_ref=f"table:{index}",
-                    raw_type="table",
-                    content=_table_content(table),
-                    position={"index": index},
-                    metadata={
-                        "rows": len(table.rows),
-                        "columns": len(table.columns) if table.rows else 0,
-                    },
-                )
-            )
-
-        image_index = 0
-        for rel_id, rel in document.part.rels.items():
-            if "image" not in rel.reltype:
-                continue
-            raw.items.append(
-                RawItem(
-                    source_ref=f"image:{image_index}",
-                    raw_type="image",
-                    content={"relationship_id": rel_id, "target_ref": str(rel.target_ref)},
-                    position={"index": image_index},
-                    metadata={"content_type": getattr(rel.target_part, "content_type", "")},
-                )
-            )
-            image_index += 1
 
         raw.metadata.update(
             {
-                "paragraphs": len(document.paragraphs),
-                "tables": len(document.tables),
-                "images": image_index,
-                "extractor": "python-docx",
+                "body_blocks": len(raw.items),
+                "paragraphs": inventory["paragraph_count"],
+                "tables": inventory["table_count"],
+                "images": inventory["image_relationship_count"],
+                "extractor": "python-docx+ooxml-body-stream",
+                "schema_version": raw.version,
             }
         )
+        issues = validate_raw_document(raw)
+        if issues:
+            raise InputDocxError("Extracted RawDocument failed validation.", details={"issues": issues})
+        # Extraction must be read-only; re-hash after parsing to detect accidental writes.
+        if inspect_docx_package(source)["source_sha256"] != raw.source_sha256:
+            raise InputDocxError("Source DOCX changed during extraction.")
         return raw
-
-
-def _paragraph_style(paragraph: Any) -> Dict[str, Any]:
-    style = paragraph.style
-    fmt = paragraph.paragraph_format
-    return {
-        "name": style.name if style else "",
-        "style_id": style.style_id if style else "",
-        "alignment": fmt.alignment,
-        "left_indent": _emu(fmt.left_indent),
-        "first_line_indent": _emu(fmt.first_line_indent),
-        "space_before": _emu(fmt.space_before),
-        "space_after": _emu(fmt.space_after),
-    }
-
-
-def _emu(value: Any) -> int | None:
-    return int(value) if value is not None else None
-
-
-def _table_content(table: Any) -> list[list[str]]:
-    return [[cell.text for cell in row.cells] for row in table.rows]

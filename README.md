@@ -1,162 +1,69 @@
-# Enterprise Document Engine
+# WordFormatter 企业 DOCX 语义编译器
 
-企业级智能文档结构恢复与自动排版引擎。项目目标不是简单套 Word 样式，而是把 DOCX/TXT/Markdown/PDF/OCR 输入编译为可追踪的结构事实层和渲染执行计划，再生成标准化 Word/PDF 与质量报告。
+WordFormatter 将 DOCX 按“源事实 → 语义决策 → 文档树 → 精确样式绑定 → 原位编译 → 完整性门禁”处理。默认路径不会重写可见文本，不会重建图片、表格、域或未知对象；所有决策和格式操作均可追溯到原始 OOXML 对象。
 
-当前主线工程唯一入口为 `src/document_engine`。请使用 `python -m document_engine.cli.main` 运行 CLI；根目录旧入口和历史目录不再作为产品兼容层或扩展点。
+当前企业交付主入口为 `src/document_engine`。`process_one()` 仅保留为 deprecated 兼容入口，新系统与 CLI 均使用 `document_engine.workflow`。
 
-## 安装
+## 本机运行
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-pip install -e .[dev]
-```
-
-当前测试环境已验证 Python 3.9 可运行。
-
-## 快速开始
+本项目可以直接使用已有 Python 环境，不要求虚拟环境。本次交付实际验证环境为 `D:\Anaconda\python.exe`（Python 3.11.5）。
 
 ```powershell
-python -m document_engine.cli.main process `
-  --input path\to\input.docx `
-  --output output `
-  --mode inplace
+cd D:\project\WF\wordFormatter
+$env:PYTHONPATH='src'
+D:\Anaconda\python.exe -m pytest -q
 ```
 
-默认识别模式是纯规则 `rules`，不依赖历史 AI 兼容模块。需要显式指定时：
+规则模式完整处理：
 
 ```powershell
 $env:PYTHONPATH='src'
-python -m document_engine.cli.main process `
-  --input path\to\input.docx `
+D:\Anaconda\python.exe -m document_engine.cli.main process `
+  --input examples\enterprise\input.docx `
+  --template examples\enterprise\template_package `
+  --template-type docx-bundle `
   --output output `
-  --mode inplace `
-  --recognition-mode rules
+  --recognition-mode rules-only `
+  --provider rule-only `
+  --strict
 ```
 
-## 输入输出
+`review_required` 使用退出码 3，表示文件已安全生成但存在需要人工确认的语义；`blocked` 使用退出码 4；普通失败使用退出码 1。
 
-当前输入：
-
-- DOCX: 主要输入，使用 `python-docx` fallback。
-- TXT / Markdown: 轻量文本输入。
-- OCR JSON: 轻量文本块输入。
-- PDF: 已有接口和审计占位，完整解析在 roadmap 中。
-
-`--output` 是输出根目录。每次运行都会创建独立运行目录：
-
-```text
-<output_root>/<input_stem>_<YYYYMMDD_HHMMSS>/
-```
-
-每次运行输出：
-
-- `raw_document.json`
-- `recognize.json`
-- `tree.json`
-- `render.json`
-- `render_report.json`
-- `quality_report.json`
-- `quality_report.html`
-- `audit_log.json`
-- `styled.docx`
-- `run_result.json`
-
-## 中间产物
-
-- `RawDocument`: 原始事实层，保存段落、表格、图片、公式候选、样式、位置和 metadata。
-- `DocumentTree`: 结构事实层，保存标题、正文、图表、题注、引用、章节归属和 source refs。
-- `RenderTree`: 执行计划层，保存模板样式、编号、布局和 RenderOperation。
-
-所有核心中间产物都可保存为 JSON，并可重新加载。
-
-## 模板配置
-
-默认模板为主线 JSON profile：
-
-- `examples/templates/default/template_profile.json`
-
-模板输入支持两种：
-
-- DOCX 模板包：标准目录输入，必须包含 `template.docx` 和 `template_profile.json`。
-- JSON profile：单个完整 JSON 文件，不复制 Word 样式，只定义逻辑映射和规则。
-
-JSON profile 顶层字段包括：
-
-- `styles`
-- `numbering`
-- `layout`
-- `toc`
-- `header_footer`
-- `validation_rules`
-
-缺失样式不会静默失败，会进入 `render_report.json` 和 `quality_report.json`。
-
-### 模板样式锚点仓库
-
-企业级模板可先构建样式锚点仓库，再在处理任务中按 `template_uid` 复用：
+## 外部决策回放
 
 ```powershell
-python -m document_engine.cli.main build-template `
-  --template path\to\template.docx `
-  --repository template_repository
+D:\Anaconda\python.exe -m document_engine.cli.main prepare `
+  --input examples\enterprise\input.docx `
+  --template examples\enterprise\template_package `
+  --template-type docx-bundle `
+  --output output\external-job `
+  --recognition-mode external-file `
+  --provider external-file `
+  --strict
+
+# 外部系统读取 decision_request.json，按协议写出 decision_response.json。
+D:\Anaconda\python.exe -m document_engine.cli.main compile `
+  --workspace output\external-job `
+  --decision-response output\external-job\decision_response.json
 ```
 
-详见 `docs/template_style_anchor_delivery.md`。
+同一决策文件可以重复编译，不会再次调用 Provider。Provider 配置禁止包含 API Key；OpenAI 密钥只从 `OPENAI_API_KEY` 环境变量读取，模型通过 `OPENAI_MODEL` 或非敏感 provider 配置指定。
 
-## 批处理
+## 核心产物
 
-```powershell
-python -m document_engine.cli.main process `
-  --input examples/input `
-  --output output `
-  --mode inplace `
-  --batch `
-  --recognition-mode rules
-```
+每次正式运行生成 `source_inventory.json`、`raw_document.json`、`feature_report.json`、`rule_evidence.json`、`decision_request.json`、`decision_response.json`、`resolved_decisions.json`、`tree.json`、`style_catalog.json`、`style_bindings.json`、`render.json`、`render_report.json`、`content_integrity_report.json`、`quality_report.json/html`、`audit_log.json`、`styled.docx` 和 `run_result.json`。
 
-批处理会生成 `batch_summary.json`，单个文件失败不会阻断整体任务。
+样式在渲染前必须解析为唯一的 `style_id + style_name + style_type + template_hash`。模板缺失、冲突或依赖不完整时严格模式会阻断，不会静默回退到“看起来相近”的样式。
 
-## 测试
+## 文档导航
 
-```powershell
-pytest
-```
+- [架构](docs/architecture.md)
+- [语义决策协议](docs/semantic_decision_protocol.md)
+- [模板样式绑定](docs/template_style_binding.md)
+- [DOCX 源引用](docs/docx_source_reference.md)
+- [首个企业交付说明](docs/first_enterprise_delivery.md)
+- [测试与验收](docs/testing_and_acceptance.md)
+- [企业示例](examples/enterprise/README.md)
 
-当前测试覆盖：
-
-- RawDocument 序列化
-- 标题识别
-- 题注识别
-- DocumentTree 构建与校验
-- NumberingEngine
-- TemplateProfile 加载
-- RenderTree 生成
-- QualityChecker
-- DOCX 端到端集成
-- 主线 tree/render/quality 闭环测试
-
-## 当前支持能力
-
-- DOCX -> RawDocument -> Recognition -> DocumentTree -> RenderTree -> styled.docx 闭环。
-- 默认纯规则识别，`--recognition-mode ai_rules` 是主线 AI provider 的预留扩展位。
-- 规则识别标题、图题、表题、公式编号候选和特殊区域。
-- 标题层级跳变修复。
-- caption 与最近图/表/公式目标绑定。
-- 标题、图、表、公式编号。
-- in-place 和 rebuild 两种 DOCX 渲染模式。
-- 固定 DOCX 模板包样式复制和 JSON profile 输入。
-- render_report 和 quality_report 记录失败、跳过、unsupported 和低置信度问题。
-
-## 未完成能力
-
-- PDF 高保真解析。
-- DOCX 混排对象真实顺序的完整恢复。
-- Word TOC / REF / SEQ / PAGEREF 字段插入。
-- 页眉页脚、分节、奇偶页规则。
-- 图片精确回写和复杂表格跨页控制。
-- Word COM 高保真后端接入新包。
-- 100/300/1000 页大文档性能基线。
-
-详见 `docs/development_roadmap.md`。
+当前启用能力与限制以 `docs/first_enterprise_delivery.md` 为准；不宣称 PDF 高保真解析、目录/域重写、宏执行、浮动对象重排或 1000 页性能目标已经完成。

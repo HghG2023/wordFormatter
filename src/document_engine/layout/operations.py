@@ -7,13 +7,21 @@ from typing import Any, Dict, List
 @dataclass
 class RenderOperation:
     operation: str
-    source_refs: List[str] = field(default_factory=list)
+    source_refs: List[Any] = field(default_factory=list)
     value: Any = None
     node_id: str | None = None
+    operation_id: str = ""
+    source_id: str = ""
+    critical: bool = True
+    preconditions: Dict[str, Any] = field(default_factory=dict)
     status: str = "planned"
     message: str = ""
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        from document_engine.contracts.source_reference import source_ref_to_dict
+
+        data = asdict(self)
+        data["source_refs"] = [source_ref_to_dict(ref) for ref in self.source_refs]
+        return data
 

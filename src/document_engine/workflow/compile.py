@@ -1,0 +1,246 @@
+from __future__ import annotations
+
+import time
+from pathlib import Path, PurePosixPath
+from typing import Any, Dict
+
+from document_engine.contracts.decision import StructureDecisionRequest, StructureDecisionResponse
+from document_engine.contracts.job_manifest import JobManifest
+from document_engine.quality.checker import QualityChecker
+from document_engine.quality.report import write_quality_report
+from document_engine.raw.serializer import load_raw_document
+from document_engine.recognition.decision_resolver import resolve_decisions
+from document_engine.recognition.providers.file_provider import FileDecisionProvider
+from document_engine.render_tree.builder import build_render_tree
+from document_engine.render_tree.serializer import save_render_tree
+from document_engine.render_tree.validator import validate_render_tree
+from document_engine.renderer.docx_inplace_compiler import DocxInPlaceCompiler
+from document_engine.template.profile import TemplateBundle, TemplateProfile
+from document_engine.template.style_binding_resolver import StyleBindingResolver
+from document_engine.template.style_catalog import StyleCatalog
+from document_engine.tree.builder import build_document_tree
+from document_engine.tree.serializer import save_document_tree
+from document_engine.tree.validator import validate_document_tree
+from document_engine.utils.errors import DocumentEngineError
+from document_engine.utils.json_io import from_json_file, to_json_file
+
+
+def compile_workspace(
+    workspace: str | Path,
+    *,
+    decision_response_path: str | Path | None = None,
+    response: StructureDecisionResponse | None = None,
+) -> Dict[str, Any]:
+    """Compile a prepared workspace without making another AI/provider call."""
+
+    root = Path(workspace).resolve()
+    manifest = JobManifest.from_dict(from_json_file(root / "job_manifest.json"))
+    artifacts = manifest.artifacts
+    audit_log: list[Dict[str, Any]] = []
+    timings: Dict[str, float] = {}
+    try:
+        raw_document = load_raw_document(_artifact(root, artifacts, "raw_document"))
+        request = StructureDecisionRequest.from_dict(from_json_file(_artifact(root, artifacts, "decision_request")), validate=True)
+        if response is None:
+            if decision_response_path is None:
+                decision_response_path = _artifact(root, artifacts, "decision_response")
+            response = FileDecisionProvider(decision_response_path).decide(request)
+        else:
+            response.validate(request)
+        to_json_file(response.to_dict(), _artifact(root, artifacts, "decision_response"))
+
+        started = time.perf_counter()
+        resolved = resolve_decisions(
+            request,
+            response,
+            review_threshold=manifest.config.review_threshold,
+            caption_binding_threshold=manifest.config.caption_binding_threshold,
+        )
+        timings["resolver_ms"] = _elapsed_ms(started)
+        to_json_file(resolved, _artifact(root, artifacts, "resolved_decisions"))
+        audit_log.extend(response.warnings)
+        audit_log.extend(resolved.get("audit_log", []))
+
+        started = time.perf_counter()
+        tree = build_document_tree(resolved, raw_document)
+        timings["tree_ms"] = _elapsed_ms(started)
+        tree_issues = validate_document_tree(tree)
+        tree_validation = {"schema_version": "tree-validation-report-v1", "valid": not tree_issues, "issues": tree_issues}
+        save_document_tree(tree, _artifact(root, artifacts, "tree"))
+        to_json_file(tree_validation, _artifact(root, artifacts, "tree_validation_report"))
+        if tree_issues:
+            raise DocumentEngineError("DocumentTree failed validation.", code="HEADING_HIERARCHY_INVALID", category="structure", details={"issues": tree_issues})
+
+        bundle = _load_template_snapshot(root, manifest)
+        catalog = StyleCatalog.from_dict(from_json_file(_artifact(root, artifacts, "style_catalog")))
+        style_bindings = StyleBindingResolver().resolve(
+            tree,
+            bundle.profile,
+            catalog,
+            strict=manifest.config.strictness == "strict",
+        )
+        to_json_file(style_bindings, _artifact(root, artifacts, "style_bindings"))
+
+        started = time.perf_counter()
+        render_tree = build_render_tree(
+            tree,
+            bundle.profile,
+            style_bindings=style_bindings,
+            preserve_text=manifest.config.preserve_text,
+            direct_formatting_policy=manifest.config.direct_formatting_policy,
+        )
+        timings["render_tree_ms"] = _elapsed_ms(started)
+        render_issues = validate_render_tree(render_tree)
+        if render_issues:
+            raise DocumentEngineError("RenderTree failed validation.", code="RENDER_OPERATION_FAILED", category="render", details={"issues": render_issues})
+        save_render_tree(render_tree, _artifact(root, artifacts, "render"))
+
+        started = time.perf_counter()
+        render_report = DocxInPlaceCompiler().compile(
+            render_tree,
+            raw_document,
+            _safe_workspace_path(root, manifest.input_path),
+            _artifact(root, artifacts, "styled_docx"),
+            template_bundle=bundle,
+            style_bindings=style_bindings,
+        )
+        timings["docx_compile_ms"] = _elapsed_ms(started)
+        to_json_file(render_report, _artifact(root, artifacts, "render_report"))
+        to_json_file(render_report.get("style_import", {}), _artifact(root, artifacts, "style_import_report"))
+        integrity = render_report.get("content_integrity", {})
+        to_json_file(integrity, _artifact(root, artifacts, "content_integrity_report"))
+
+        quality_report = QualityChecker().check(tree, render_tree, bundle.profile, None, render_report)
+        if resolved.get("required_review_count", 0):
+            quality_report["status"] = "review_required" if quality_report["status"] == "passed" else quality_report["status"]
+            quality_report["metrics"]["required_review_count"] = resolved["required_review_count"]
+        write_quality_report(
+            quality_report,
+            _artifact(root, artifacts, "quality_report"),
+            _artifact(root, artifacts, "quality_report_html"),
+        )
+        audit_log.extend(tree.audit_log)
+        audit_log.extend(render_tree.audit_log)
+        audit_log.extend(
+            {
+                "operation_id": item.get("operation_id"),
+                "node_id": item.get("node_id"),
+                "source_id": item.get("source_id"),
+                "stage": "render",
+                "status": item.get("status"),
+                "error_code": item.get("error_code"),
+                "duration_ms": item.get("duration_ms"),
+            }
+            for item in render_report.get("operations", [])
+        )
+        status = _final_status(render_report, quality_report, resolved)
+        result = _run_result(root, artifacts, status, resolved, render_report, integrity, style_bindings, timings)
+    except DocumentEngineError as exc:
+        audit_log.append({"stage": "compile", "status": "blocked", **exc.to_dict()})
+        result = _failure_result(root, artifacts, "blocked", exc, timings)
+    except Exception as exc:
+        error = DocumentEngineError("Unexpected compile failure.", code="RENDER_OPERATION_FAILED", category="engine", details={"error_type": type(exc).__name__, "message": str(exc)})
+        audit_log.append({"stage": "compile", "status": "failed", **error.to_dict()})
+        result = _failure_result(root, artifacts, "failed", error, timings)
+    to_json_file({"schema_version": "audit-log-v2", "job_id": manifest.job_id, "document_id": manifest.document_id, "entries": audit_log}, _artifact(root, artifacts, "audit_log"))
+    to_json_file(result, _artifact(root, artifacts, "run_result"))
+    return result
+
+
+def _load_template_snapshot(root: Path, manifest: JobManifest) -> TemplateBundle:
+    snapshot_path = _safe_workspace_path(root, manifest.template_source)
+    snapshot = from_json_file(snapshot_path)
+    template_root = snapshot_path.parent
+    profile = TemplateProfile.from_dict(from_json_file(_safe_workspace_path(template_root, snapshot["profile"])))
+    template_docx = _safe_workspace_path(template_root, snapshot["template_docx"]) if snapshot.get("template_docx") else None
+    return TemplateBundle(
+        profile=profile,
+        template_docx=template_docx,
+        source_type=str(snapshot.get("source_type", "json-profile")),
+        source_path=template_root,
+        template_uid=snapshot.get("template_uid"),
+    )
+
+
+def _artifact(root: Path, artifacts: Dict[str, str], key: str) -> Path:
+    return _safe_workspace_path(root, artifacts[key])
+
+
+def _safe_workspace_path(root: Path, value: str | Path) -> Path:
+    raw = Path(value)
+    if raw.is_absolute():
+        candidate = raw.resolve()
+    else:
+        candidate = (root / raw).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise DocumentEngineError("Artifact path escapes the job workspace.", code="WORKSPACE_INVALID", category="security") from exc
+    return candidate
+
+
+def _final_status(render_report: Dict[str, Any], quality_report: Dict[str, Any], resolved: Dict[str, Any]) -> str:
+    if render_report.get("status") == "blocked" or quality_report.get("status") == "blocked":
+        return "blocked"
+    if render_report.get("status") == "review_required" or quality_report.get("status") == "review_required" or resolved.get("required_review_count", 0):
+        return "review_required"
+    return "passed"
+
+
+def _run_result(
+    root: Path,
+    artifacts: Dict[str, str],
+    status: str,
+    resolved: Dict[str, Any],
+    render_report: Dict[str, Any],
+    integrity: Dict[str, Any],
+    style_bindings: Dict[str, Any],
+    timings: Dict[str, float],
+) -> Dict[str, Any]:
+    return {
+        "schema_version": "run-result-v2",
+        "status": status,
+        "output_docx": str(_artifact(root, artifacts, "styled_docx")),
+        "required_review_count": int(resolved.get("required_review_count", 0)),
+        "failed_operation_count": int(render_report.get("failed_operations", 0)),
+        "content_integrity": integrity.get("status", "failed"),
+        "template_validation": style_bindings.get("status", "invalid"),
+        "recognition_summary": _role_summary(resolved),
+        "render_summary": {
+            "status": render_report.get("status"),
+            "success_operations": render_report.get("success_operations", 0),
+            "failed_operations": render_report.get("failed_operations", 0),
+            "review_operations": render_report.get("review_operations", 0),
+        },
+        "performance": timings,
+        "artifacts": {key: str(root / value) for key, value in artifacts.items()},
+    }
+
+
+def _failure_result(root: Path, artifacts: Dict[str, str], status: str, error: DocumentEngineError, timings: Dict[str, float]) -> Dict[str, Any]:
+    return {
+        "schema_version": "run-result-v2",
+        "status": status,
+        "output_docx": str(_artifact(root, artifacts, "styled_docx")) if _artifact(root, artifacts, "styled_docx").exists() else None,
+        "required_review_count": 0,
+        "failed_operation_count": 0,
+        "content_integrity": "not_completed",
+        "template_validation": "not_completed",
+        "recognition_summary": {},
+        "render_summary": {},
+        "performance": timings,
+        "error": error.to_dict(),
+        "artifacts": {key: str(root / value) for key, value in artifacts.items()},
+    }
+
+
+def _role_summary(resolved: Dict[str, Any]) -> Dict[str, int]:
+    summary: Dict[str, int] = {}
+    for decision in resolved.get("decisions", []):
+        role = str(decision.get("role", "unknown"))
+        summary[role] = summary.get(role, 0) + 1
+    return summary
+
+
+def _elapsed_ms(started: float) -> float:
+    return round((time.perf_counter() - started) * 1000, 3)

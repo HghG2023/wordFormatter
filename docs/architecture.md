@@ -1,34 +1,43 @@
-# Architecture
+# 企业 DOCX 编译架构
 
-The engine follows the project target pipeline:
+正式主链路是单向、可回放的编译流程：
 
-```text
-Input Adapter
--> RawDocument
--> Structure Recognition
--> DocumentTree
--> Template Profile Center
--> Numbering / Caption / Reference / Layout
--> RenderTree
--> Word Renderer
--> Reports
+```mermaid
+flowchart LR
+  A["DOCX ZIP / OOXML"] --> B["Ordered Block Stream"]
+  B --> C["RawDocument + SourceReference"]
+  C --> D["Feature Report + Rule Evidence"]
+  D --> E["Provider-neutral Decision Request"]
+  E --> F["OpenAI / File / Callback / RuleOnly"]
+  F --> G["Decision Resolver"]
+  G --> H["DocumentTree"]
+  H --> I["StyleCatalog + exact StyleBinding"]
+  I --> J["RenderTree / RenderOperation"]
+  J --> K["In-place DOCX Compiler"]
+  K --> L["Integrity + Quality Gates"]
 ```
 
-## Core Layers
+## 分层职责
 
-- `raw`: original facts extracted from DOCX/TXT/Markdown/PDF/OCR.
-- `recognition`: candidate structure labels with confidence and detector metadata.
-- `tree`: semantic structure facts independent of Word rendering.
-- `template`: configurable style, numbering, layout, TOC, header/footer, and validation profile.
-- `render_tree`: execution plan derived from `DocumentTree` and template profile.
-- `renderer`: backend executors for in-place and rebuild DOCX output.
-- `quality`: acceptance and review reports.
+`input` 以 `document.xml` 的真实 body 顺序提取段落、表格、图片容器、分节和未知对象，同时检查 ZIP 规模、路径、XML 和关系。`raw` 只保存源事实，不做语义分类。
 
-`src/document_engine` is the only mainline implementation. New product code should extend these packages and must not call the historical root-level pipeline or old processing directories.
+`recognition` 将特征、上下文窗口和规则证据放入中立决策协议。Provider 只返回语义角色、层级、置信度和简短原因；Word 样式名不得进入决策协议。Resolver 执行对象类型硬约束、标题唯一性、1—6 级层级修复、正文误判保护以及图表题绑定。
 
-## Current Backends
+`tree` 只消费 `resolved_decisions`。Tree Builder 不重新猜测语义。未实现的注册角色进入复核并安全透传。
 
-- DOCX input: `python-docx` fallback.
-- DOCX output: in-place copy plus supported paragraph/table operations, or rebuild mode.
-- PDF output: interface reserved.
-- Word COM: not part of the mainline backend. A future high-fidelity backend must be implemented under `src/document_engine/renderer`.
+`template` 从模板 DOCX 建立 StyleCatalog，按 profile 或已确认锚点解析唯一 StyleBinding，并收集 basedOn/next/link/numbering 依赖。严格模式下任何缺失或冲突都会阻断。
+
+`render_tree` 生成声明式 RenderOperation。正式路径默认禁止 `set_text`，安全清理只移除段落标记的直接格式。`renderer` 先导入必要样式和编号，再通过结构化 SourceReference 定位原对象并执行操作。
+
+`quality` 比较处理前后的可见文本 hash、对象计数、media hash、关系目标、XML、样式依赖及 `python-docx` 重新打开结果。失败不能静默降级。
+
+## 不变量
+
+- 每个 RawItem、Decision、TreeNode、RenderNode 和 RenderOperation 均能关联 `source_id`。
+- 决策 request/response 通过 canonical JSON hash 绑定。
+- 原位编译前验证源文件 SHA-256，防止在准备和编译间被替换。
+- 文件写入采用同目录临时文件加 `os.replace`。
+- job 工作区内的路径必须解析在工作区根目录之下。
+- Provider 对象、SDK 响应和凭据不会进入后续产物。
+
+旧 Recognition/Renderer 仅由 deprecated `process_one()` 和历史测试使用，不是正式 CLI 或 workflow 的主链路。

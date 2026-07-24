@@ -45,6 +45,14 @@ Thumbs.db
 ~$*.doc
 ~$*.docx
 *.docx
+!examples/enterprise/input.docx
+!examples/enterprise/template_package/template.docx
+!examples/enterprise/example_run/styled.docx
+examples/enterprise/example_run/*
+!examples/enterprise/example_run/styled.docx
+!examples/enterprise/example_run/content_integrity_report.json
+!examples/enterprise/example_run/quality_report.json
+!examples/enterprise/example_run/style_bindings.json
 *.tmp
 *.bak
 

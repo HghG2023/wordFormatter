@@ -1,6 +1,9 @@
-openai>=1.0
 PyYAML>=6.0
 pywin32>=306; platform_system == "Windows"
 python-docx>=1.1
 tqdm>=4.66
-pytest>=8.0
+pytest>=7.4
+
+# OpenAI is optional: install the project extra `.[openai]` only when the
+# Responses API provider is enabled. Offline rules/file/callback flows do not
+# import or require the SDK.

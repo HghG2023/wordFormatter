@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, Type, TypeVar
@@ -19,7 +20,9 @@ def _default(value: Any) -> Any:
 def to_json_file(data: Any, path: str | Path) -> Path:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=_default), encoding="utf-8")
+    temporary = target.with_name(f".{target.name}.writing")
+    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=_default), encoding="utf-8")
+    os.replace(temporary, target)
     return target
 
 

@@ -76,16 +76,11 @@ def _load_docx_bundle(source: Path, template_repository: str | Path = "template_
         source_type="docx-bundle",
         source_path=source,
     )
-    try:
-        result = build_template_anchors(template_docx, repository_root=template_repository, required_semantic_ids=DEFAULT_REQUIRED_SEMANTIC_IDS)
-        bundle.template_uid = result["template_uid"]
-        bundle.anchor_mapping = result["mapping"]
-        bundle.anchor_mapping_path = Path(result["mapping_path"])
-        bundle.validation_report_path = Path(result["validation_report_path"])
-    except Exception:
-        # Anchor caching is best-effort here; the explicit build-template command remains
-        # the validation boundary for template governance.
-        pass
+    result = build_template_anchors(template_docx, repository_root=template_repository, required_semantic_ids=DEFAULT_REQUIRED_SEMANTIC_IDS)
+    bundle.template_uid = result["template_uid"]
+    bundle.anchor_mapping = result["mapping"]
+    bundle.anchor_mapping_path = Path(result["mapping_path"])
+    bundle.validation_report_path = Path(result["validation_report_path"])
     return bundle
 
 
@@ -135,6 +130,11 @@ def _fill_profile_defaults(data: Dict[str, Any]) -> None:
     data.setdefault("header_footer", {})
     data.setdefault("validation_rules", {})
     styles = data["styles"]
+    styles.setdefault("document_title", "Title")
+    for level in range(1, 7):
+        styles.setdefault(f"heading.level_{level}", f"Heading {level}")
+    styles.setdefault("paragraph.normal", "Normal")
+    styles.setdefault("figure.container", styles.get("paragraph.normal", "Normal"))
     styles.setdefault("caption.formula", "Caption")
     styles.setdefault("table.normal", "Table Grid")
     styles.setdefault("reference.normal", styles.get("paragraph.normal", "Normal"))

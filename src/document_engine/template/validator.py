@@ -7,10 +7,15 @@ from .profile import TemplateProfile
 
 REQUIRED_TOP_LEVEL = ["name", "version", "styles", "numbering", "layout", "toc", "header_footer", "validation_rules"]
 REQUIRED_STYLES = [
+    "document_title",
     "heading.level_1",
     "heading.level_2",
     "heading.level_3",
+    "heading.level_4",
+    "heading.level_5",
+    "heading.level_6",
     "paragraph.normal",
+    "figure.container",
     "caption.figure",
     "caption.table",
     "caption.formula",
