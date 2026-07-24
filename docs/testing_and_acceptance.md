@@ -13,7 +13,7 @@ D:\Anaconda\python.exe -m trace --count --missing --summary `
 测试覆盖以下层次：
 
 - Unit：有序块流、RawDocument、规则、Resolver、树、渲染计划、模板模块。
-- Contract：request hash、决策覆盖、File/Callback 等价性、OpenAI Responses API mock 和严格 JSON schema。
+- Contract：request hash、决策覆盖、File/Callback 等价性、OpenAI Responses 严格 JSON Schema、DashScope 兼容 Chat JSON Object，以及 Agent Skill 默认禁用与版本化信封。
 - Integration：真实 DOCX 的 prepare/process/compile、样式导入、原位格式化、重新打开和完整报告。
 - Regression：企业示例的规范化角色/产物快照。
 - Idempotence：对 `styled.docx` 再运行，比较文本 hash、media hash、对象计数、语义角色序列和操作失败数。
@@ -26,9 +26,9 @@ D:\Anaconda\python.exe -m trace --count --missing --summary `
 ## 本次实测结果
 
 - 基线：改造前 `23 passed`。
-- 最终功能测试：`38 passed in 4.03s`。
-- 标准库 `trace` 复跑：`38 passed in 16.81s`。
-- 对 78 个被导入的 `document_engine` 模块汇总：4,479 / 5,360 个可执行行被执行，行覆盖率 83.56%。
+- 最终功能测试：`48 passed in 4.12s`。
+- 标准库 `trace` 复跑：`48 passed in 16.93s`。
+- 新增通用 Provider 模块行覆盖率 71%，默认关闭的 Agent Skill 桥接模块行覆盖率 88%；两条实际付费网络路径仍以 mock Contract 验收。
 
 本机未安装 `pytest-cov`/`coverage`，且本次按离线要求没有下载依赖，所以使用 Python 标准库 `trace`。该数字是行覆盖率，不是 branch coverage；低覆盖模块主要是本次非正式主路径的历史 TXT/PDF/OCR/rebuild 兼容代码和异常分支。正式 workflow、DOCX adapter、block stream、decision orchestrator、feature builder、rule evidence、tree builder 与 style catalog 的逐模块结果为 93%—97%。
 

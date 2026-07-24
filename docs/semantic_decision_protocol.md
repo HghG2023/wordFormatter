@@ -23,11 +23,13 @@ Response 必须回传同一 `request_hash`，为每个 `must_decide` block 提�
 
 - `RuleOnlyDecisionProvider`：确定性离线基线。
 - `FileDecisionProvider`：回放人工、Agent 或离线模型写出的 UTF-8 JSON。
-- `CallbackDecisionProvider`：把未来 Agent/Skill callable 翻译到中立协议。
-- `OpenAIProvider`：可选 Responses API 适配器，使用严格 JSON Schema、批处理、超时和有限重试。
+- `CallbackDecisionProvider`：把进程内 callable 翻译到中立协议。
+- `OpenAICompatibleProvider`：统一适配 OpenAI Responses 或兼容 Chat Completions；`openai` 使用严格 JSON Schema，`dashscope` 默认使用 JSON Object 并继续接受本地完整契约校验。
+- `OpenAIProvider`：保留的向后兼容入口，委托给通用 Provider。
+- `AgentSkillDecisionProvider`：未来 Agent Skill 的版本化调用信封；当前不进入 CLI 且默认禁用，启用后仍必须返回同一中立 Response。
 - `CompositeDecisionProvider`：混合模式组合主 Provider 与显式 permissive fallback。
 
-Provider 输入输出有 10 MiB 上限。OpenAI 适配器默认 `store=False`；密钥仅从参数或环境读取，CLI 的 provider config 会拒绝 secret/token/password 字段。
+Provider 响应默认有 10 MiB 上限。OpenAI Responses 适配器默认 `store=False`；兼容 Chat 路径只发送标准 JSON Object 参数。密钥仅从环境读取，CLI 的 provider config 允许 `api_key_env` 名称但拒绝任何实际 secret/token/password 值。远程 `base_url` 必须使用 HTTPS，HTTP 仅允许回环地址。
 
 ## Resolver
 

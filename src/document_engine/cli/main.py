@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,6 +31,10 @@ from document_engine.template.validator import validate_template_profile
 from document_engine.workflow.compile import compile_workspace
 from document_engine.workflow.prepare import prepare_document
 from document_engine.workflow.process import process_document
+from document_engine.recognition.providers.openai_compatible_provider import (
+    ALLOWED_PROVIDER_CONFIG_KEYS,
+    normalize_provider_type,
+)
 
 
 def process_one(
@@ -270,8 +275,12 @@ def _add_common_process_arguments(command: argparse.ArgumentParser) -> None:
     command.add_argument("--template-type", choices=["auto", "docx-bundle", "json-profile", "template-uid"], default="auto")
     command.add_argument("--template-repository", default="template_repository")
     command.add_argument("--output", required=True, help="Workspace path for prepare, output root for process.")
-    command.add_argument("--recognition-mode", choices=["hybrid-strict", "hybrid-permissive", "rules-only", "external-file"], default="rules-only")
-    command.add_argument("--provider", choices=["rule-only", "openai", "external-file"], default="rule-only")
+    command.add_argument("--recognition-mode", choices=["hybrid-strict", "hybrid-permissive", "rules-only", "external-file"])
+    command.add_argument(
+        "--provider",
+        choices=["rule-only", "openai", "dashscope", "openai-compatible", "external-file"],
+        help="Provider alias. Selecting an AI provider implies hybrid-permissive unless recognition mode is explicit.",
+    )
     command.add_argument("--provider-config", help="UTF-8 JSON containing non-secret provider settings.")
     command.add_argument("--decision-response", help="External decision response for external-file mode.")
     command.add_argument("--strict", action="store_true", help="Block ambiguous provider/template behavior.")
@@ -283,14 +292,24 @@ def _add_common_process_arguments(command: argparse.ArgumentParser) -> None:
 
 
 def _config_from_args(args: argparse.Namespace) -> EngineConfig:
-    strictness = "strict" if args.strict or args.recognition_mode == "hybrid-strict" else "permissive"
-    provider_type = args.provider
-    if args.recognition_mode == "rules-only":
+    provider_type = normalize_provider_type(args.provider or os.getenv("WORDFORMATTER_AI_PROVIDER", ""))
+    recognition_mode = args.recognition_mode
+    if recognition_mode is None:
+        if provider_type in {"openai", "dashscope", "openai-compatible"}:
+            recognition_mode = "hybrid-permissive"
+        elif provider_type == "external-file":
+            recognition_mode = "external-file"
+        else:
+            recognition_mode = "rules-only"
+    strictness = "strict" if args.strict or recognition_mode == "hybrid-strict" else "permissive"
+    if recognition_mode == "rules-only":
         provider_type = "rule-only"
-    elif args.recognition_mode == "external-file":
+    elif recognition_mode == "external-file":
         provider_type = "external-file"
+    elif not provider_type:
+        provider_type = "openai"
     return EngineConfig(
-        recognition_mode=args.recognition_mode,
+        recognition_mode=recognition_mode,
         provider_type=provider_type,
         strictness=strictness,
         preserve_text=bool(args.preserve_text),
@@ -305,9 +324,18 @@ def _load_provider_config(path: str | None) -> Dict[str, Any]:
     if not path:
         return {}
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
-    forbidden = [key for key in payload if any(token in key.lower() for token in ("api_key", "token", "secret", "password"))]
+    if not isinstance(payload, dict):
+        raise ValueError("Provider config must be a JSON object.")
+    forbidden = [
+        key
+        for key in payload
+        if key != "api_key_env" and any(token in key.lower() for token in ("api_key", "token", "secret", "password"))
+    ]
     if forbidden:
         raise ValueError(f"Provider config must not contain secrets: {forbidden}")
+    unknown = sorted(set(payload) - ALLOWED_PROVIDER_CONFIG_KEYS)
+    if unknown:
+        raise ValueError(f"Provider config contains unsupported settings: {unknown}")
     return payload
 
 

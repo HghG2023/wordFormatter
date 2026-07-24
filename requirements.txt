@@ -4,6 +4,6 @@ python-docx>=1.1
 tqdm>=4.66
 pytest>=7.4
 
-# OpenAI is optional: install the project extra `.[openai]` only when the
-# Responses API provider is enabled. Offline rules/file/callback flows do not
-# import or require the SDK.
+# The OpenAI SDK is optional. `.[openai-compatible]` is enough for compatible
+# Chat Completions services such as DashScope; `.[openai]` enables the newer
+# OpenAI Responses path. Offline rules/file/callback flows do not import it.

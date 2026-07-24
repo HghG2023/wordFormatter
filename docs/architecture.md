@@ -8,7 +8,7 @@ flowchart LR
   B --> C["RawDocument + SourceReference"]
   C --> D["Feature Report + Rule Evidence"]
   D --> E["Provider-neutral Decision Request"]
-  E --> F["OpenAI / File / Callback / RuleOnly"]
+  E --> F["OpenAI-compatible / File / Callback / RuleOnly"]
   F --> G["Decision Resolver"]
   G --> H["DocumentTree"]
   H --> I["StyleCatalog + exact StyleBinding"]

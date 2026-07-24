@@ -11,10 +11,12 @@ from document_engine.recognition.feature_builder import build_feature_report
 from document_engine.recognition.providers.callback_provider import CallbackDecisionProvider
 from document_engine.recognition.providers.composite_provider import CompositeDecisionProvider
 from document_engine.recognition.providers.file_provider import FileDecisionProvider
+from document_engine.recognition.providers.agent_skill_provider import AgentSkillDecisionProvider
+from document_engine.recognition.providers.openai_compatible_provider import OpenAICompatibleProvider
 from document_engine.recognition.providers.openai_provider import OpenAIProvider
 from document_engine.recognition.providers.rule_only import RuleOnlyDecisionProvider
 from document_engine.recognition.rule_evidence import generate_rule_evidence
-from document_engine.utils.errors import DecisionContractError
+from document_engine.utils.errors import DecisionContractError, DocumentEngineError
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -67,6 +69,33 @@ def test_openai_adapter_translates_responses_api_json(decision_request: Structur
     assert calls[0]["store"] is False
 
 
+def test_dashscope_alias_uses_compatible_chat_json_mode(decision_request: StructureDecisionRequest) -> None:
+    expected = RuleOnlyDecisionProvider().decide(decision_request)
+    calls = []
+
+    class Completions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            payload = {"decisions": [item.to_dict() for item in expected.decisions], "warnings": []}
+            message = SimpleNamespace(content=json.dumps(payload, ensure_ascii=False))
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    provider = OpenAICompatibleProvider.from_config(
+        "dashscope",
+        {"batch_size": 1000},
+        client=client,
+        environ={},
+    )
+    actual = provider.decide(decision_request)
+
+    assert actual.provider.provider_type == "dashscope"
+    assert actual.provider.model == "qwen-plus"
+    assert calls[0]["response_format"] == {"type": "json_object"}
+    assert calls[0]["messages"][0]["role"] == "system"
+    assert "store" not in calls[0]
+
+
 def test_composite_provider_reuses_request_hash_cache(decision_request: StructureDecisionRequest) -> None:
     cache = {}
     calls = []
@@ -108,3 +137,29 @@ def test_permissive_composite_fallback_is_explicitly_audited(decision_request: S
     assert response.warnings[-1]["code"] == "provider_fallback_used"
     assert provider.audit_log[0]["code"] == "decision_primary_failed"
     assert provider.audit_log[-1]["code"] == "decision_fallback_used"
+
+
+def test_agent_skill_bridge_is_disabled_by_default(decision_request: StructureDecisionRequest) -> None:
+    provider = AgentSkillDecisionProvider(lambda _payload: {}, skill_name="wordformatter-decide")
+
+    with pytest.raises(DocumentEngineError) as caught:
+        provider.decide(decision_request)
+
+    assert caught.value.code == "AGENT_SKILL_DISABLED"
+
+
+def test_agent_skill_bridge_uses_versioned_neutral_envelope(decision_request: StructureDecisionRequest) -> None:
+    expected = RuleOnlyDecisionProvider().decide(decision_request)
+    calls = []
+
+    def invoke(payload):
+        calls.append(payload)
+        return {"decision_response": expected.to_dict()}
+
+    provider = AgentSkillDecisionProvider(invoke, skill_name="wordformatter-decide", enabled=True)
+    actual = provider.decide(decision_request)
+
+    assert actual.to_dict() == expected.to_dict()
+    assert calls[0]["interface_version"] == "wordformatter-agent-skill-v1"
+    assert calls[0]["operation"] == "decide_document_structure"
+    assert calls[0]["decision_request"]["request_hash"] == decision_request.request_hash
