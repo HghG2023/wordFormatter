@@ -1,7 +1,9 @@
 from pathlib import Path
 
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.style import WD_STYLE_TYPE
+from docx.shared import Pt
 from docx.oxml import OxmlElement
 
 from document_engine.render_tree.builder import build_render_tree
@@ -16,6 +18,8 @@ from document_engine.template_style.repository import TemplateRepository, comput
 from document_engine.template_style.scanner import DocxLightScanner
 from document_engine.template_style.validator import AnchorValidator
 from document_engine.tree.schema import DocumentNode, DocumentTree
+from document_engine.contracts.decision import DecisionProviderInfo, StructureDecision, StructureDecisionResponse
+from document_engine.recognition.providers.callback_provider import CallbackDecisionProvider
 
 
 def _sample_template(path: Path, include_caption: bool = True) -> Path:
@@ -131,7 +135,7 @@ def test_default_builder_detects_complete_runtime_style_contract(tmp_path):
 
     assert result["success"] is True
     mapping = result["mapping"]
-    assert mapping.mapping_version == "2.0"
+    assert mapping.mapping_version == "3.0"
     assert mapping.anchors["document_title"].style_name == "Title"
     assert [mapping.anchors[f"heading.{level}"].style_name for level in range(1, 7)] == [f"Heading {level}" for level in range(1, 7)]
     assert mapping.anchors["paragraph.body"].style_name == "Normal"
@@ -139,6 +143,157 @@ def test_default_builder_detects_complete_runtime_style_contract(tmp_path):
     assert mapping.anchors["caption.figure"].style_name == "Caption"
     assert mapping.anchors["caption.table"].style_name == "Caption"
     assert mapping.anchors["table.default"].style_name == "Table Grid"
+
+
+def test_content_first_anchors_ignore_unused_style_definitions(tmp_path):
+    template = tmp_path / "content-first.docx"
+    document = Document()
+    actual_heading = document.styles.add_style("ActualSectionStyle", WD_STYLE_TYPE.PARAGRAPH)
+    actual_body = document.styles.add_style("ActualBodyStyle", WD_STYLE_TYPE.PARAGRAPH)
+    document.styles.add_style("UnusedHeadingStyle", WD_STYLE_TYPE.PARAGRAPH)
+    document.styles.add_style("UnusedBodyStyle", WD_STYLE_TYPE.PARAGRAPH)
+    document.add_paragraph("1范围", style=actual_heading)
+    for index in range(20):
+        document.add_paragraph(f"这是实际使用的正文段落 {index}，用于统计模板中的样式频率。", style=actual_body)
+    document.save(template)
+
+    result = build_template_anchors(
+        template,
+        repository_root=tmp_path / "repo",
+        required_semantic_ids=["heading.1", "paragraph.body"],
+        force=True,
+    )
+
+    assert result["success"] is True
+    assert result["mapping"].anchors["heading.1"].style_name == "ActualSectionStyle"
+    assert result["mapping"].anchors["paragraph.body"].style_name == "ActualBodyStyle"
+    assert all("Unused" not in anchor.style_name for anchor in result["mapping"].anchors.values())
+
+
+def test_large_template_sampling_keeps_full_usage_counts(tmp_path):
+    template = tmp_path / "large.docx"
+    document = Document()
+    body = document.styles.add_style("FrequentBody", WD_STYLE_TYPE.PARAGRAPH)
+    rare = document.styles.add_style("RareBody", WD_STYLE_TYPE.PARAGRAPH)
+    for index in range(1000):
+        document.add_paragraph(f"Paragraph {index} with enough content for deterministic sampling.", style=rare if index % 100 == 0 else body)
+    document.save(template)
+
+    scan = DocxLightScanner(full_scan_paragraph_limit=50, max_sampled_paragraphs=90).scan(template)
+
+    assert scan.paragraph_count == 1000
+    assert scan.sampled_paragraph_count == 90
+    assert scan.sampling["strategy"] == "deterministic_stratified"
+    assert 0 in scan.sampling["paragraph_indices"]
+    assert 999 in scan.sampling["paragraph_indices"]
+    assert sum(item["count"] for item in scan.paragraph_style_usage) == 1000
+    assert scan.paragraph_style_usage[0]["style_name"] == "FrequentBody"
+    assert scan.paragraph_style_usage[0]["count"] == 990
+
+
+def test_ai_provider_classifies_sampled_template_content_with_context(tmp_path):
+    template = tmp_path / "ai-template.docx"
+    document = Document()
+    title_style = document.styles.add_style("UsedTitle", WD_STYLE_TYPE.PARAGRAPH)
+    heading_style = document.styles.add_style("UsedSection", WD_STYLE_TYPE.PARAGRAPH)
+    body_style = document.styles.add_style("UsedBody", WD_STYLE_TYPE.PARAGRAPH)
+    document.add_paragraph("项目交付文件", style=title_style)
+    document.add_paragraph("总体范围", style=heading_style)
+    document.add_paragraph("这里是模板中已经排版完成的正文示例。", style=body_style)
+    document.save(template)
+    observed = {}
+
+    def decide(request):
+        observed["context_windows"] = request.context_windows
+        observed["blocks"] = request.blocks
+        roles = {
+            "项目交付文件": ("document_title", None),
+            "总体范围": ("heading.level_1", 1),
+            "这里是模板中已经排版完成的正文示例。": ("paragraph.normal", None),
+        }
+        decisions = []
+        for block in request.blocks:
+            role, level = roles[block["text"]]
+            decisions.append(
+                StructureDecision(
+                    source_id=block["source_id"],
+                    role=role,
+                    level=level,
+                    confidence=0.96,
+                    reason_codes=["mock_ai_context"],
+                    alternatives=[],
+                )
+            )
+        return StructureDecisionResponse(request.request_hash, DecisionProviderInfo("mock-ai", model="fixture"), decisions)
+
+    result = build_template_anchors(
+        template,
+        repository_root=tmp_path / "repo",
+        required_semantic_ids=["document_title", "heading.1", "paragraph.body"],
+        decision_provider=CallbackDecisionProvider(decide),
+        force=True,
+    )
+
+    assert len(observed["context_windows"]) == 3
+    assert all("style_id" not in block["style_features"] for block in observed["blocks"])
+    assert all("style_name" not in block["style_features"] for block in observed["blocks"])
+    assert all(block["style_features"]["style_token"].startswith("style_") for block in observed["blocks"])
+    assert result["mapping"].anchors["document_title"].style_name == "UsedTitle"
+    assert result["mapping"].anchors["heading.1"].style_name == "UsedSection"
+    assert result["mapping"].anchors["paragraph.body"].style_name == "UsedBody"
+    assert {anchor.source for anchor in result["mapping"].anchors.values()} == {"ai_content"}
+
+
+def test_semantic_roles_are_invariant_to_misleading_style_names(tmp_path):
+    template = tmp_path / "misleading-style-names.docx"
+    document = Document()
+    title_style = document.styles.add_style("Looks Like Caption", WD_STYLE_TYPE.PARAGRAPH)
+    heading_style = document.styles.add_style("Ordinary Body", WD_STYLE_TYPE.PARAGRAPH)
+    body_style = document.styles.add_style("Body Heading 6", WD_STYLE_TYPE.PARAGRAPH)
+    caption_style = document.styles.add_style("DocumentTitle", WD_STYLE_TYPE.PARAGRAPH)
+    title_style.font.size = Pt(24)
+    title_style.font.bold = True
+    heading_style.font.size = Pt(16)
+    heading_style.font.bold = True
+    body_style.font.size = Pt(11)
+    caption_style.font.size = Pt(10.5)
+    title = document.add_paragraph("企业交付报告", style=title_style)
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    document.add_paragraph("1 总体范围", style=heading_style)
+    document.add_paragraph("这是模板中已经排版完成的正文示例，包含完整句子并用于识别实际正文样式。", style=body_style)
+    document.add_paragraph("图-1 系统架构", style=caption_style)
+    document.add_paragraph("表-1 指标定义", style=caption_style)
+    document.save(template)
+
+    result = build_template_anchors(
+        template,
+        repository_root=tmp_path / "repo",
+        required_semantic_ids=["document_title", "heading.1", "paragraph.body", "caption.figure", "caption.table"],
+        force=True,
+    )
+
+    assert result["success"] is True
+    anchors = result["mapping"].anchors
+    assert anchors["document_title"].style_name == "Looks Like Caption"
+    assert anchors["heading.1"].style_name == "Ordinary Body"
+    assert anchors["paragraph.body"].style_name == "Body Heading 6"
+    assert anchors["caption.figure"].style_name == "DocumentTitle"
+    assert anchors["caption.table"].style_name == "DocumentTitle"
+
+
+def test_default_template_registration_does_not_require_unused_roles(tmp_path):
+    template = tmp_path / "body-only.docx"
+    document = Document()
+    actual_body = document.styles.add_style("Actual Used Paragraph", WD_STYLE_TYPE.PARAGRAPH)
+    document.add_paragraph("这里只需要正文角色，因此模板中缺少标题、图片和表格样式不应阻断注册。", style=actual_body)
+    document.save(template)
+
+    result = build_template_anchors(template, repository_root=tmp_path / "repo", force=True)
+
+    assert result["success"] is True
+    assert result["mapping"].required_semantic_ids == []
+    assert result["validation_report"]["coverage"]["required_total"] == 0
+    assert result["mapping"].anchors["paragraph.body"].style_name == "Actual Used Paragraph"
 
 
 def test_render_tree_records_semantic_id_and_anchor_style(tmp_path):

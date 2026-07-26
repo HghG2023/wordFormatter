@@ -8,7 +8,9 @@ from document_engine.layout.engine import LayoutEngine
 from document_engine.layout.operations import RenderOperation
 from document_engine.numbering.engine import NumberingEngine
 from document_engine.reference.engine import ReferenceEngine
+from document_engine.recognition.rule_evidence import explicit_heading_level
 from document_engine.template.profile import TemplateProfile
+from document_engine.template.capabilities import analyze_profile_capabilities
 from document_engine.template.style_binding_resolver import binding_index
 from document_engine.template_style.anchor_detector import semantic_id_for_style_key
 from document_engine.template_style.anchor_mapping import StyleAnchorMapping
@@ -25,6 +27,7 @@ def build_render_tree(
     *,
     style_bindings: Dict[str, Any] | None = None,
     preserve_text: bool = True,
+    rewrite_numbering: bool = False,
     direct_formatting_policy: str = "safe",
 ) -> RenderTree:
     """Compile a validated semantic tree into deterministic operations."""
@@ -38,13 +41,20 @@ def build_render_tree(
     render_tree = RenderTree(
         template_profile={"name": template_profile.name, "version": template_profile.version},
         style_bindings=style_bindings or {},
-        config={"preserve_text": preserve_text, "direct_formatting_policy": direct_formatting_policy},
+        config={
+            "preserve_text": preserve_text,
+            "rewrite_numbering": rewrite_numbering,
+            "direct_formatting_policy": direct_formatting_policy,
+            "capability_report": analyze_profile_capabilities(template_profile),
+            "numbering_mode": "metadata_only",
+        },
         numbering=numbering,
         caption_library=CaptionEngine().bind(document_tree),
         references=ReferenceEngine().detect(document_tree),
         audit_log=list(document_tree.audit_log),
     )
 
+    caption_pair_keep_next = _caption_pair_keep_next_nodes(document_tree)
     operation_counter = 1
     for node_id in _preorder(document_tree, document_tree.root_id):
         node = document_tree.nodes[node_id]
@@ -59,8 +69,26 @@ def build_render_tree(
             legacy_binding = _legacy_style(template_profile, anchor_mapping, style_key)
             if legacy_binding:
                 style_value = {**legacy_binding, "semantic_role": role}
-        operations = _operations_for(node_id, node.node_type, role, node.source_refs, style_value, preserve_text, direct_formatting_policy)
-        operations.extend(layout_engine.operations_for(node_id, node.node_type, node.metadata.get("level"), node.source_refs))
+        operations = _operations_for(
+            node_id,
+            node.node_type,
+            role,
+            node.source_refs,
+            style_value,
+            preserve_text,
+            rewrite_numbering,
+            node.text,
+            direct_formatting_policy,
+        )
+        operations.extend(
+            layout_engine.operations_for(
+                node_id,
+                node.node_type,
+                node.metadata.get("level"),
+                node.source_refs,
+                keep_with_next_for_caption_pair=node_id in caption_pair_keep_next,
+            )
+        )
         for operation in operations:
             operation.operation_id = f"op_{operation_counter:06d}"
             operation.source_id = source_id_of(node.source_refs[0]) if node.source_refs else ""
@@ -96,6 +124,26 @@ def _preorder(tree: DocumentTree, node_id: str):
         yield from _preorder(tree, child_id)
 
 
+def _caption_pair_keep_next_nodes(tree: DocumentTree) -> set[str]:
+    """Return the first node in each adjacent asset/caption semantic pair."""
+
+    ordered_ids = list(_preorder(tree, tree.root_id))
+    positions = {node_id: index for index, node_id in enumerate(ordered_ids)}
+    keep_next: set[str] = set()
+    for caption in tree.nodes.values():
+        if caption.node_type != "caption":
+            continue
+        target_id = str(caption.metadata.get("target_node_id") or "")
+        target = tree.nodes.get(target_id)
+        if target is None:
+            continue
+        if positions.get(caption.node_id, -1) < positions.get(target_id, -1):
+            keep_next.add(caption.node_id)
+        elif target.node_type in {"figure", "formula"}:
+            keep_next.add(target_id)
+    return keep_next
+
+
 def _operations_for(
     node_id: str,
     node_type: str,
@@ -103,6 +151,8 @@ def _operations_for(
     source_refs: list[Any],
     style_value: Dict[str, Any] | None,
     preserve_text: bool,
+    rewrite_numbering: bool,
+    source_text: str,
     direct_formatting_policy: str,
 ) -> list[RenderOperation]:
     operations: list[RenderOperation] = []
@@ -123,7 +173,17 @@ def _operations_for(
         operations.append(RenderOperation("preserve_object", source_refs, True, node_id, critical=False))
     if not preserve_text:
         operations.append(RenderOperation("set_text", source_refs, "", node_id, metadata={"allow_text_rewrite": True}))
-    if direct_formatting_policy != "none" and node_type in {"document_title", "heading", "paragraph", "caption"}:
+    if node_type == "heading" and preserve_text and not rewrite_numbering and explicit_heading_level(source_text) is not None:
+        operations.append(
+            RenderOperation(
+                "suppress_style_numbering",
+                source_refs,
+                True,
+                node_id,
+                metadata={"reason": "source_heading_text_already_contains_numbering"},
+            )
+        )
+    if direct_formatting_policy != "none" and node_type in {"document_title", "heading", "paragraph", "caption", "figure"}:
         operations.append(RenderOperation("clear_direct_formatting", source_refs, direct_formatting_policy, node_id, critical=False))
     return operations
 

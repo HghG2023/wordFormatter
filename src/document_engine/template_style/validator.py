@@ -11,6 +11,11 @@ MIN_CONFIDENCE = {
     "explicit_marker": 1.0,
     "anchor_table": 1.0,
     "user_hint": 0.95,
+    "ai_content": 0.70,
+    "content_semantics": 0.65,
+    "content_rule": 0.85,
+    "frequency_used": 0.85,
+    "style_definition_fallback": 0.70,
     "rule_detected": 0.85,
     "ai_candidate": 0.90,
 }
@@ -21,10 +26,9 @@ class AnchorValidator:
         issues: List[ValidationIssue] = []
         required = list(mapping.required_semantic_ids)
         for semantic_id in required:
-            anchor = mapping.anchors.get(semantic_id)
-            if not anchor:
+            if semantic_id not in mapping.anchors:
                 issues.append(ValidationIssue("ANCHOR_REQUIRED_MISSING", "必需锚点缺失。", semantic_id=semantic_id))
-                continue
+        for anchor in mapping.anchors.values():
             issues.extend(self._validate_anchor(anchor, scan))
         mapped_total = sum(1 for semantic_id in required if semantic_id in mapping.anchors)
         errors = [issue.to_dict() for issue in issues if issue.severity == "error"]
@@ -37,6 +41,7 @@ class AnchorValidator:
                 "required_total": len(required),
                 "mapped_total": mapped_total,
                 "coverage_rate": mapped_total / len(required) if required else 1.0,
+                "discovered_total": len(mapping.anchors),
             },
         }
 

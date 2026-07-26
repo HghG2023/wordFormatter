@@ -14,8 +14,11 @@ SUPPORTED_OPERATIONS = {
     "set_page_break_before",
     "set_alignment",
     "clear_direct_formatting",
+    "suppress_style_numbering",
     "preserve_object",
     "set_text",
+    "resize_images",
+    "repeat_table_header",
 }
 
 

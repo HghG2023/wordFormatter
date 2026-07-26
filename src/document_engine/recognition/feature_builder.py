@@ -11,8 +11,9 @@ def build_feature_report(raw_document: RawDocument, context_radius: int = 2) -> 
     """Build deterministic document-level features and bounded context windows."""
 
     paragraphs = [item for item in raw_document.items if item.raw_type in {"paragraph", "figure_container"}]
+    style_tokens = _style_tokens(raw_document)
     style_counts = Counter(
-        str(item.style_features.get("style_id") or item.style_features.get("style_name") or "")
+        style_tokens[item.source_id]
         for item in paragraphs
         if item.text.strip()
     )
@@ -25,18 +26,19 @@ def build_feature_report(raw_document: RawDocument, context_radius: int = 2) -> 
     body_font_size = float(median(font_sizes)) if font_sizes else None
     blocks = []
     for index, item in enumerate(raw_document.items):
+        style_token = style_tokens[item.source_id]
         blocks.append(
             {
                 "source_id": item.source_id,
                 "order_index": item.order_index,
                 "object_kind": item.raw_type,
                 "text": item.text,
-                "style_features": item.style_features,
+                "style_features": _semantic_style_features(item, style_token),
                 "layout_features": item.layout_features,
                 "content_features": item.content_features,
                 "relationships": item.relationships,
                 "relative_position": round(index / max(len(raw_document.items) - 1, 1), 6),
-                "body_style_match": _body_style_match(item, body_style),
+                "body_style_match": bool(body_style and style_token == body_style),
                 "font_size_ratio_to_body": _font_ratio(item, body_font_size),
             }
         )
@@ -60,6 +62,7 @@ def build_feature_report(raw_document: RawDocument, context_radius: int = 2) -> 
             "table_count": sum(1 for item in raw_document.items if item.raw_type == "table"),
             "figure_container_count": sum(1 for item in raw_document.items if item.raw_type == "figure_container"),
             "dominant_body_style": body_style,
+            "style_identity_redacted": True,
             "median_font_size_emu": body_font_size,
             "source_sha256": raw_document.source_sha256,
             "text_summary_hash": raw_document.text_summary_hash,
@@ -69,9 +72,30 @@ def build_feature_report(raw_document: RawDocument, context_radius: int = 2) -> 
     }
 
 
-def _body_style_match(item: RawItem, body_style: str) -> bool:
-    current = str(item.style_features.get("style_id") or item.style_features.get("style_name") or "")
-    return bool(body_style and current == body_style)
+def _style_tokens(raw_document: RawDocument) -> Dict[str, str]:
+    by_identity: Dict[tuple[str, str], str] = {}
+    output: Dict[str, str] = {}
+    for item in raw_document.items:
+        identity = (
+            str(item.style_features.get("style_id") or ""),
+            str(item.style_features.get("style_name") or ""),
+        )
+        if identity not in by_identity:
+            by_identity[identity] = f"style_{len(by_identity) + 1:04d}"
+        output[item.source_id] = by_identity[identity]
+    return output
+
+
+def _semantic_style_features(item: RawItem, style_token: str) -> Dict[str, Any]:
+    """Expose formatting facts without leaking semantic-looking style names."""
+
+    sanitized = {
+        key: value
+        for key, value in item.style_features.items()
+        if key not in {"style_id", "style_name"}
+    }
+    sanitized["style_token"] = style_token
+    return sanitized
 
 
 def _font_ratio(item: RawItem, body_font_size: float | None) -> float | None:

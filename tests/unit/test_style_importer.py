@@ -185,3 +185,71 @@ def test_second_import_is_idempotent_and_does_not_grow_parts(tmp_path: Path) -> 
     assert "Authority" in second["reused_style_ids"]
     assert len(list(after_second.styles.element)) == style_count
     assert len(list(after_second.part.numbering_part.element)) == numbering_count
+
+
+def test_template_doc_defaults_replace_target_defaults(tmp_path: Path) -> None:
+    template_path = tmp_path / "template.docx"
+    target_path = tmp_path / "target.docx"
+    template = Document()
+    target = Document()
+    template_default = next(child for child in template.styles.element if etree.QName(child).localname == "docDefaults")
+    target_default = next(child for child in target.styles.element if etree.QName(child).localname == "docDefaults")
+    template_default.find(qn("w:pPrDefault")).find(qn("w:pPr")).append(OxmlElement("w:keepLines"))
+    target_default.find(qn("w:rPrDefault")).find(qn("w:rPr")).append(OxmlElement("w:b"))
+    template.save(template_path)
+    target.save(target_path)
+
+    report = import_template_style_dependencies(target_path, template_path, _bindings("Normal"))
+
+    output = Document(target_path)
+    output_default = next(child for child in output.styles.element if etree.QName(child).localname == "docDefaults")
+    assert report["status"] == "success"
+    assert report["doc_defaults"]["action"] == "replaced"
+    assert output_default.find(".//" + qn("w:keepLines")) is not None
+    assert output_default.find(".//" + qn("w:b")) is None
+
+
+def test_styles_used_by_template_header_are_imported_as_actual_dependencies(tmp_path: Path) -> None:
+    template_path = tmp_path / "template.docx"
+    target_path = tmp_path / "target.docx"
+    template = Document()
+    header_authority = template.styles.add_style("HeaderAuthority", WD_STYLE_TYPE.PARAGRAPH)
+    header_authority.font.bold = True
+    template.sections[0].header.paragraphs[0].style = header_authority
+    template.save(template_path)
+    target = Document()
+    target.save(target_path)
+
+    report = import_template_style_dependencies(target_path, template_path, _bindings("Normal"))
+
+    output = Document(target_path)
+    assert report["status"] == "success"
+    assert header_authority.style_id in report["furniture_style_ids"]
+    assert _style_by_id(output, header_authority.style_id) is not None
+
+
+def test_conflicting_source_style_name_is_renamed_without_changing_its_id(tmp_path: Path) -> None:
+    template_path = tmp_path / "template.docx"
+    target_path = tmp_path / "target.docx"
+    template = Document()
+    template.save(template_path)
+    target = Document()
+    source_title = target.styles.add_style("SourceTitle", WD_STYLE_TYPE.PARAGRAPH)
+    source_title._element.find(qn("w:name")).set(qn("w:val"), "Title")
+    target.add_paragraph("legacy", style=source_title)
+    target.save(target_path)
+
+    report = import_template_style_dependencies(target_path, template_path, _bindings("Title"))
+
+    output = Document(target_path)
+    assert report["status"] == "success"
+    assert report["renamed_conflicting_styles"] == [
+        {
+            "template_style_id": "Title",
+            "target_style_id": source_title.style_id,
+            "old_name": "Title",
+            "new_name": f"Source Title [{source_title.style_id}]",
+        }
+    ]
+    assert _style_by_id(output, source_title.style_id).find(qn("w:name")).get(qn("w:val")) == f"Source Title [{source_title.style_id}]"
+    assert output.paragraphs[0].style.style_id == source_title.style_id

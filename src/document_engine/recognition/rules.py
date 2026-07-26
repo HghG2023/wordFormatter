@@ -50,8 +50,8 @@ _HEADING_RULES: list[tuple[re.Pattern[str], int, float]] = [
     (re.compile(r"^\s*\d+[）)]\s*\S+"), 3, 0.82),
 ]
 
-_FIGURE = re.compile(r"^\s*(图\s*\d+(?:[-.]\d+)*|Figure\s+\d+|Fig\.?\s*\d+)\b", re.IGNORECASE)
-_TABLE = re.compile(r"^\s*(表\s*\d+(?:[-.]\d+)*|Table\s+\d+)\b", re.IGNORECASE)
+_FIGURE = re.compile(r"^\s*(图\s*\d+(?:[-.．]\d+)*|Figure\s+\d+(?:[-.]\d+)*|Fig\.?\s*\d+(?:[-.]\d+)*)", re.IGNORECASE)
+_TABLE = re.compile(r"^\s*(表\s*\d+(?:[-.．]\d+)*|Table\s+\d+(?:[-.]\d+)*)", re.IGNORECASE)
 _FORMULA = re.compile(r"^\s*[（(]\s*\d+(?:[-.]\d+)+\s*[）)]\s*$")
 _SPECIAL = {
     "目录": "toc",

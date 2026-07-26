@@ -4,7 +4,9 @@ import shutil
 
 from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
+from docx.shared import Pt
 
 from document_engine.contracts.decision import StructureDecisionRequest
 from document_engine.contracts.job_manifest import EngineConfig
@@ -39,9 +41,16 @@ def _auto_template(path: Path) -> Path:
     table_caption = document.styles.add_style("AutoTableCaption", WD_STYLE_TYPE.PARAGRAPH)
     table_style = document.styles.add_style("AutoTable", WD_STYLE_TYPE.TABLE)
     heading_styles = [document.styles.add_style(f"AutoHeading{level}", WD_STYLE_TYPE.PARAGRAPH) for level in range(1, 7)]
-    document.add_paragraph("Enterprise report", style=title)
+    title.font.size = Pt(24)
+    title.font.bold = True
+    body.font.size = Pt(11)
+    title_paragraph = document.add_paragraph("Enterprise report", style=title)
+    title_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
     for level, style in enumerate(heading_styles, start=1):
-        document.add_paragraph(f"Heading level {level}", style=style)
+        style.font.size = Pt(max(12, 18 - level))
+        style.font.bold = True
+        number = ".".join("1" for _ in range(level))
+        document.add_paragraph(f"{number} Heading level {level}", style=style)
     document.add_paragraph("This is a sufficiently long body paragraph used to identify the enterprise body style.", style=body)
     figure_paragraph = document.add_paragraph(style=figure)
     figure_paragraph._p.append(OxmlElement("w:drawing"))
@@ -76,6 +85,11 @@ def test_end_to_end_enterprise_inplace_pipeline(tmp_path: Path) -> None:
     assert integrity["media"]["identical"] is True
     assert all(item["identical"] for item in integrity["protected_counts"].values())
     assert integrity["package_validation"] == {"status": "passed", "reopenable": True, "issues": []}
+    quality = from_json_file(result["artifacts"]["quality_report"])
+    assert quality["metrics"]["raw_recognition_results"] == 16
+    audit = from_json_file(result["artifacts"]["audit_log"])
+    stages = {item.get("stage") for item in audit["entries"]}
+    assert {"input", "extract", "features", "rules", "provider", "resolver", "document_tree", "style_binding", "render_tree", "render", "quality"} <= stages
 
 
 def test_prepare_and_external_compile_are_replayable(tmp_path: Path) -> None:
@@ -121,6 +135,46 @@ def test_template_uid_snapshot_roundtrip_applies_exact_styles(tmp_path: Path) ->
     document = Document(result["output_docx"])
     assert document.paragraphs[0].style.style_id == "AutoDocumentTitle"
     assert document.tables[0].style.style_id == "AutoTable"
+
+
+def test_single_formatted_docx_can_be_used_directly_as_the_template(tmp_path: Path) -> None:
+    template = tmp_path / "formatted-template.docx"
+    template_document = Document()
+    heading_style = template_document.styles.add_style("ActuallyUsedHeading", WD_STYLE_TYPE.PARAGRAPH)
+    body_style = template_document.styles.add_style("ActuallyUsedBody", WD_STYLE_TYPE.PARAGRAPH)
+    template_document.styles.add_style("UnusedDecoyStyle", WD_STYLE_TYPE.PARAGRAPH)
+    template_document.add_paragraph("1范围", style=heading_style)
+    for index in range(12):
+        template_document.add_paragraph(f"这是已经排版完成的正文示例段落 {index}，用于确定实际正文样式。", style=body_style)
+    template_document.save(template)
+
+    source = tmp_path / "unformatted.docx"
+    source_document = Document()
+    source_document.add_paragraph("1范围")
+    source_document.add_paragraph("这是需要按照模板重新排版的正文内容，而且长度足以被识别为正文段落。")
+    source_document.save(source)
+
+    result = process_document(
+        source,
+        template,
+        tmp_path / "direct-template-run",
+        config=_config(),
+        template_repository=tmp_path / "repository",
+    )
+
+    assert result["status"] == "passed"
+    assert result["template_source"]["source_type"] == "docx-template"
+    optional_layout = {
+        item["feature"]: item["requested"]
+        for item in result["capability_report"]["features"]
+        if item["feature"].startswith("layout.")
+    }
+    assert optional_layout and not any(optional_layout.values())
+    output = Document(result["output_docx"])
+    assert output.paragraphs[0].style.style_id == "ActuallyUsedHeading"
+    assert output.paragraphs[1].style.style_id == "ActuallyUsedBody"
+    bindings = from_json_file(result["artifacts"]["style_bindings"])
+    assert {item["binding_source"] for item in bindings["bindings"]} == {"actual_content_anchor"}
 
 
 def test_v1_snapshot_with_complete_profile_remains_replayable(tmp_path: Path) -> None:
@@ -190,7 +244,7 @@ def test_missing_exact_template_style_blocks_compilation(tmp_path: Path) -> None
     assert exit_code == 4
 
 
-def test_permissive_recognition_does_not_allow_missing_template_style(tmp_path: Path) -> None:
+def test_actual_template_content_anchor_overrides_a_stale_profile_style(tmp_path: Path) -> None:
     broken_template = tmp_path / "broken-template-permissive"
     shutil.copytree(TEMPLATE, broken_template)
     profile_path = broken_template / "template_profile.json"
@@ -201,9 +255,34 @@ def test_permissive_recognition_does_not_allow_missing_template_style(tmp_path: 
 
     result = process_document(INPUT, broken_template, tmp_path / "blocked-permissive", config=config, template_type="docx-bundle")
 
+    assert result["status"] == "review_required"
+    bindings = from_json_file(result["artifacts"]["style_bindings"])
+    body = next(item for item in bindings["bindings"] if item["semantic_role"] == "paragraph.normal")
+    assert body["style_id"] == "CorpBody"
+    assert body["binding_source"] == "actual_content_anchor"
+
+
+def test_strict_mode_blocks_requested_profile_features_without_an_executor(tmp_path: Path) -> None:
+    unsupported_template = tmp_path / "unsupported-template"
+    shutil.copytree(TEMPLATE, unsupported_template)
+    profile_path = unsupported_template / "template_profile.json"
+    profile = json.loads(profile_path.read_text(encoding="utf-8"))
+    profile["header_footer"] = {"enabled": True, "source": "template_docx"}
+    profile_path.write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    result = process_document(
+        INPUT,
+        unsupported_template,
+        tmp_path / "unsupported-run",
+        config=_config(),
+        template_type="docx-bundle",
+        template_repository=tmp_path / "repository",
+    )
+
     assert result["status"] == "blocked"
-    assert result["error"]["code"] == "TEMPLATE_STYLE_MISSING"
-    assert from_json_file(result["artifacts"]["style_bindings"])["status"] == "review_required"
+    assert result["error"]["code"] == "UNSUPPORTED_PROFILE_FEATURE"
+    assert result["error"]["details"]["features"] == ["header_footer"]
+    assert result["output_docx"] is None
 
 
 def test_second_run_preserves_content_and_semantic_role_sequence(tmp_path: Path) -> None:

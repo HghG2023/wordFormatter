@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict
 
+from document_engine import __version__
+
 
 MANIFEST_SCHEMA_VERSION = "run-manifest-v1"
 
@@ -23,7 +25,7 @@ class EngineConfig:
     template_uid: str = ""
     template_hash: str = ""
     schema_versions: Dict[str, str] = field(default_factory=dict)
-    engine_version: str = "0.3.0"
+    engine_version: str = field(default_factory=lambda: __version__)
 
     def validate(self) -> None:
         if self.recognition_mode not in {"hybrid-strict", "hybrid-permissive", "rules-only", "external-file"}:

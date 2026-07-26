@@ -59,6 +59,19 @@ class QualityChecker:
         for audit in document_tree.audit_log + render_tree.audit_log:
             add(audit.get("severity", "warning"), audit.get("node_id"), audit.get("source_ref"), audit.get("message", audit.get("code", "audit")), "Review the audit entry.", audit.get("severity") in {"error", "critical"}, code=audit.get("code"))
 
+        capability_report = render_tree.config.get("capability_report", {})
+        for feature in capability_report.get("unsupported_requested_features", []):
+            add(
+                "warning",
+                None,
+                None,
+                f"Requested template feature is unsupported: {feature}",
+                "Disable the feature or use an implementation that provides an executor for it.",
+                False,
+                feature=feature,
+                code="UNSUPPORTED_PROFILE_FEATURE",
+            )
+
         if recognition:
             for item in recognition.get("review_list", []):
                 add("warning", None, item.get("source_ref"), "Low confidence recognition result.", "Review and correct node type if needed.", False, confidence=item.get("confidence"))
@@ -76,6 +89,18 @@ class QualityChecker:
                 )
             if node.node_type in {"figure", "table", "formula"} and not node.metadata.get("caption_node_id"):
                 add("warning", node.node_id, _first_ref(node.source_refs), f"{node.node_type} is missing a bound caption.", "Add or correct the nearby caption.")
+
+        for reference in render_tree.references:
+            if not reference.get("resolved"):
+                add(
+                    "warning",
+                    str(reference.get("source_node_id")),
+                    None,
+                    f"Cross-reference could not be resolved uniquely: {reference.get('text')}",
+                    "Add or correct the target heading/caption so the reference has exactly one target.",
+                    False,
+                    reference=reference,
+                )
 
         if render_report:
             style_copy = render_report.get("style_import") or render_report.get("style_copy") or {}
@@ -127,12 +152,14 @@ class QualityChecker:
             "issue_count": len(issues),
             "issues": issue_dicts,
             "metrics": {
-                "raw_recognition_results": len((recognition or {}).get("results", [])),
+                "raw_recognition_results": _recognition_count(recognition),
                 "document_nodes": len(document_tree.nodes),
                 "render_nodes": len(render_tree.nodes),
                 "render_operations": sum(len(node.operations) for node in render_tree.nodes.values()),
                 "caption_bindings": len(render_tree.caption_library),
                 "references": len(render_tree.references),
+                "resolved_references": sum(1 for item in render_tree.references if item.get("resolved")),
+                "unresolved_references": sum(1 for item in render_tree.references if not item.get("resolved")),
                 "source_traceability_rate": _traceability_rate(document_tree),
             },
         }
@@ -147,3 +174,12 @@ def _traceability_rate(document_tree: DocumentTree) -> float:
     if not nodes:
         return 1.0
     return round(sum(1 for node in nodes if node.source_refs) / len(nodes), 6)
+
+
+def _recognition_count(recognition: Dict[str, Any] | None) -> int:
+    if not recognition:
+        return 0
+    values = recognition.get("results")
+    if values is None:
+        values = recognition.get("decisions", [])
+    return len(values)

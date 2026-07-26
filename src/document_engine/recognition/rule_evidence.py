@@ -6,7 +6,7 @@ from typing import Any, Dict, Iterable
 
 
 RULE_EVIDENCE_SCHEMA_VERSION = "rule-evidence-v1"
-RULESET_VERSION = "enterprise-zh-en-v1"
+RULESET_VERSION = "enterprise-zh-en-v2"
 
 
 @dataclass(frozen=True)
@@ -28,13 +28,13 @@ class RuleEvidence:
         return asdict(self)
 
 
-_DECIMAL = re.compile(r"^\s*(\d+(?:[.．]\d+){0,5})(?:[、.．\s]|$)")
-_CHAPTER = re.compile(r"^\s*第[0-9零一二三四五六七八九十百千万]+[章节部篇](?:\s|$)")
+_DECIMAL = re.compile(r"^\s*(\d{1,3}(?:[.．]\d{1,3}){0,5})(?P<suffix>[、.．:：）)]|\s+|$)?")
+_CHAPTER = re.compile(r"^\s*第[0-9零一二三四五六七八九十百千万]+[章节部篇](?:\s|$|(?=[A-Za-z\u3400-\u9fff]))")
 _CHINESE_TOP = re.compile(r"^\s*[一二三四五六七八九十百千万]+[、.．]\s*")
 _CHINESE_PAREN = re.compile(r"^\s*[（(][一二三四五六七八九十百千万]+[）)]\s*")
 _PAREN_NUMBER = re.compile(r"^\s*\d+[）)]\s*")
-_FIGURE = re.compile(r"^\s*(?:图\s*\d+(?:[-.．]\d+)*|Figure\s+\d+|Fig\.?\s*\d+)\b", re.IGNORECASE)
-_TABLE = re.compile(r"^\s*(?:表\s*\d+(?:[-.．]\d+)*|Table\s+\d+)\b", re.IGNORECASE)
+_FIGURE = re.compile(r"^\s*(?:图\s*[-—–]?\s*\d+(?:[-.．]\d+)*|Figure\s+\d+(?:[-.]\d+)*|Fig\.?\s*\d+(?:[-.]\d+)*)", re.IGNORECASE)
+_TABLE = re.compile(r"^\s*(?:表\s*[-—–]?\s*\d+(?:[-.．]\d+)*|Table\s+\d+(?:[-.]\d+)*)", re.IGNORECASE)
 
 
 def generate_rule_evidence(feature_report: Dict[str, Any]) -> Dict[str, Any]:
@@ -93,21 +93,33 @@ def generate_rule_evidence(feature_report: Dict[str, Any]) -> Dict[str, Any]:
         level = _heading_level(text, style)
         if level:
             add(source_id, "explicit_heading_pattern", f"heading.level_{level}", 0.96, level=level, matched_text=text[:80])
-        style_name = f"{style.get('style_name', '')} {style.get('style_id', '')}".lower()
-        style_level = _style_heading_level(style_name)
-        if style_level:
-            add(source_id, "word_heading_style", f"heading.level_{style_level}", 0.99, level=style_level, style=style_name)
-
-        title_style = "title" in style_name or "标题" in style_name and not style_level
+        outline_level = layout.get("outline_level")
+        if isinstance(outline_level, int) and 0 <= outline_level <= 5:
+            semantic_level = outline_level + 1
+            add(
+                source_id,
+                "word_outline_level",
+                f"heading.level_{semantic_level}",
+                0.99,
+                level=semantic_level,
+                outline_level=outline_level,
+            )
         if relative_position <= 0.15:
             add(source_id, "front_matter_position", "document_title", 0.52, relative_position=relative_position)
+        if (
+            relative_position <= 0.15
+            and len(text) <= 100
+            and level is None
+            and not figure_match
+            and not table_match
+            and not isinstance(outline_level, int)
+        ):
+            add(source_id, "front_standalone_title_candidate", "document_title", 0.62, text_length=len(text))
         if layout.get("alignment") in {1, "CENTER (1)", "CENTER"}:
             add(source_id, "centered_paragraph", "document_title", 0.66)
         ratio = block.get("font_size_ratio_to_body")
         if ratio is not None and float(ratio) >= 1.25:
             add(source_id, "font_larger_than_body", "document_title", min(0.95, 0.60 + (float(ratio) - 1.0) * 0.5), ratio=ratio)
-        if title_style:
-            add(source_id, "word_title_style", "document_title", 0.99, style=style_name)
 
         if len(text) <= 60:
             add(source_id, "short_standalone_text", "heading.level_1", 0.42, text_length=len(text))
@@ -160,10 +172,22 @@ def evidence_by_source(rule_evidence: Dict[str, Any] | Iterable[Dict[str, Any]])
     return indexed
 
 
-def _heading_level(text: str, style: Dict[str, Any]) -> int | None:
+def explicit_heading_level(text: str) -> int | None:
+    """Return the level encoded by a heading prefix, including CJK no-space forms."""
+
     match = _DECIMAL.match(text)
     if match:
-        return min(6, match.group(1).replace("．", ".").count(".") + 1)
+        number = match.group(1)
+        suffix = match.group("suffix")
+        end = match.end(1)
+        following = text[end : end + 1]
+        # A bare number is a heading only when followed by a delimiter, space,
+        # end-of-text, or title text.  Limit no-delimiter single-part numbers to
+        # two digits so years such as "2026年..." remain ordinary prose.
+        no_delimiter_title = bool(following and not following.isdigit() and number.count(".") + number.count("．") > 0)
+        no_delimiter_top = bool(following and not following.isdigit() and number.isdigit() and len(number) <= 2)
+        if suffix is not None or no_delimiter_title or no_delimiter_top:
+            return min(6, number.replace("．", ".").count(".") + 1)
     if _CHAPTER.match(text) or _CHINESE_TOP.match(text):
         return 1
     if _CHINESE_PAREN.match(text):
@@ -173,6 +197,15 @@ def _heading_level(text: str, style: Dict[str, Any]) -> int | None:
     return None
 
 
-def _style_heading_level(style: str) -> int | None:
-    match = re.search(r"(?:heading|标题)\s*[_-]?\s*([1-6])", style, re.IGNORECASE)
-    return int(match.group(1)) if match else None
+def caption_prefix_type(text: str) -> str | None:
+    """Return the explicit caption kind without relying on ASCII word boundaries."""
+
+    if _FIGURE.match(text):
+        return "figure"
+    if _TABLE.match(text):
+        return "table"
+    return None
+
+
+def _heading_level(text: str, style: Dict[str, Any]) -> int | None:
+    return explicit_heading_level(text)

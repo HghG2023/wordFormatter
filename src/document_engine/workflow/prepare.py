@@ -15,6 +15,7 @@ from document_engine.raw.serializer import save_raw_document
 from document_engine.recognition.decision_orchestrator import build_decision_request
 from document_engine.recognition.feature_builder import build_feature_report
 from document_engine.recognition.rule_evidence import generate_rule_evidence
+from document_engine.recognition.providers.base import StructureDecisionProvider
 from document_engine.template.loader import load_template_bundle
 from document_engine.template.style_catalog import build_style_catalog
 from document_engine.utils.errors import DocumentEngineError
@@ -30,17 +31,79 @@ def prepare_document(
     template_type: str = "auto",
     template_repository: str | Path = "template_repository",
     require_empty_workspace: bool = True,
+    template_decision_provider: StructureDecisionProvider | None = None,
 ) -> Dict[str, Any]:
     """Extract source facts and create a replayable external decision package."""
+
+    root = Path(workspace).resolve()
+    try:
+        return _prepare_document(
+            input_path,
+            template,
+            root,
+            config=config,
+            template_type=template_type,
+            template_repository=template_repository,
+            require_empty_workspace=require_empty_workspace,
+            template_decision_provider=template_decision_provider,
+        )
+    except Exception as exc:
+        error = _as_engine_error(exc, "Prepare failed before a decision package could be completed.")
+        if error.code != "OUTPUT_CONFLICT":
+            try:
+                root.mkdir(parents=True, exist_ok=True)
+                entries = _existing_audit_entries(root / "audit_log.json")
+                entries.append({"stage": "prepare", "status": "failed", **error.to_dict()})
+                to_json_file({"schema_version": "audit-log-v3", "entries": entries}, root / "audit_log.json")
+                to_json_file(
+                    {
+                        "schema_version": "run-result-v2",
+                        "status": "blocked" if error.blocking else "failed",
+                        "output_docx": None,
+                        "error": error.to_dict(),
+                        "artifacts": {"audit_log": str(root / "audit_log.json"), "run_result": str(root / "run_result.json")},
+                    },
+                    root / "run_result.json",
+                )
+            except OSError:
+                pass
+        raise
+
+
+def _prepare_document(
+    input_path: str | Path,
+    template: str | Path | None,
+    workspace: str | Path,
+    *,
+    config: EngineConfig | None = None,
+    template_type: str = "auto",
+    template_repository: str | Path = "template_repository",
+    require_empty_workspace: bool = True,
+    template_decision_provider: StructureDecisionProvider | None = None,
+) -> Dict[str, Any]:
+    overall_started = time.perf_counter()
 
     source = Path(input_path).resolve()
     if source.suffix.lower() != ".docx":
         raise DocumentEngineError("The first enterprise workflow accepts DOCX input only.", code="UNSUPPORTED_INPUT", category="input")
+    if not source.exists() or not source.is_file():
+        raise DocumentEngineError(
+            "Input DOCX does not exist or is not a file.",
+            code="INPUT_DOCX_INVALID",
+            category="input",
+            details={"input_path": str(source)},
+        )
     root = Path(workspace).resolve()
     _initialize_workspace(root, require_empty_workspace)
     input_copy = root / "input.docx"
     shutil.copy2(source, input_copy)
-    bundle = load_template_bundle(template, template_type=template_type, project_root=Path.cwd(), template_repository=template_repository)
+    bundle = load_template_bundle(
+        template,
+        template_type=template_type,
+        project_root=Path.cwd(),
+        template_repository=template_repository,
+        decision_provider=template_decision_provider,
+    )
     snapshot = _snapshot_template(bundle, root / "template")
     catalog_source = (root / "template" / snapshot["template_docx"]) if snapshot.get("template_docx") else input_copy
     catalog = build_style_catalog(catalog_source, template_uid=snapshot.get("template_uid"))
@@ -92,6 +155,20 @@ def prepare_document(
     to_json_file(manifest.to_dict(), root / "job_manifest.json")
     to_json_file(manifest.to_dict(), root / artifacts["run_manifest"])
     to_json_file({"schema_version": "performance-timings-v1", **timings}, root / "prepare_metrics.json")
+    audit_entries = [
+        {"stage": "workflow", "status": "started", "job_id": manifest.job_id, "document_id": manifest.document_id},
+        {"stage": "input", "status": "success", "artifact": artifacts["source_inventory"], "source_sha256": raw_document.source_sha256},
+        {"stage": "template", "status": "success", "source_type": snapshot["source_type"], "template_uid": snapshot.get("template_uid")},
+        {"stage": "extract", "status": "success", "artifact": artifacts["raw_document"], "duration_ms": timings["extract_ms"]},
+        {"stage": "features", "status": "success", "artifact": artifacts["feature_report"], "duration_ms": timings["feature_ms"]},
+        {"stage": "rules", "status": "success", "artifact": artifacts["rule_evidence"], "duration_ms": timings["rules_ms"]},
+        {"stage": "decision_request", "status": "success", "artifact": artifacts["decision_request"], "request_hash": request.request_hash},
+        {"stage": "prepare", "status": "success", "duration_ms": _elapsed_ms(overall_started)},
+    ]
+    to_json_file(
+        {"schema_version": "audit-log-v3", "job_id": manifest.job_id, "document_id": manifest.document_id, "entries": audit_entries},
+        root / artifacts["audit_log"],
+    )
     return {
         "status": "prepared",
         "workspace": str(root),
@@ -166,3 +243,26 @@ def _artifact_map() -> Dict[str, str]:
 
 def _elapsed_ms(started: float) -> float:
     return round((time.perf_counter() - started) * 1000, 3)
+
+
+def _existing_audit_entries(path: Path) -> list[Dict[str, Any]]:
+    if not path.exists():
+        return []
+    try:
+        import json
+
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return [dict(item) for item in payload.get("entries", [])]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def _as_engine_error(exc: Exception, message: str) -> DocumentEngineError:
+    if isinstance(exc, DocumentEngineError):
+        return exc
+    return DocumentEngineError(
+        message,
+        code="VALIDATION_ERROR",
+        category="engine",
+        details={"error_type": type(exc).__name__, "message": str(exc)},
+    )

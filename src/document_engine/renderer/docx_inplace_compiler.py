@@ -19,6 +19,7 @@ from .operation_executor import execute_operation
 from .post_render_validator import validate_post_render
 from .source_locator import SourceLocator
 from .style_importer import import_template_style_dependencies
+from .template_package_importer import import_template_package_authority
 
 
 class DocxInPlaceCompiler:
@@ -69,8 +70,12 @@ class DocxInPlaceCompiler:
             for operation in render_tree.nodes[node_id].operations:
                 results.append(execute_operation(operation.to_dict(), locator).to_dict())
         temporary = target.with_name(f".{target.name}.writing.docx")
+        template_package: Dict[str, Any] = {"status": "not_run"}
         try:
             document.save(str(temporary))
+            template_package = import_template_package_authority(temporary, template_bundle.template_docx)
+            if template_package["status"] == "blocked":
+                return _report("blocked", target, results, style_import, {}, started, template_package)
             os.replace(temporary, target)
         finally:
             if temporary.exists():
@@ -79,7 +84,7 @@ class DocxInPlaceCompiler:
         critical_failures = [item for item in results if item["status"] in {"failed", "blocked"}]
         review_items = [item for item in results if item["status"] in {"review_required", "unsupported"}]
         status = "blocked" if critical_failures or integrity.get("status") != "passed" else ("review_required" if review_items else "passed")
-        return _report(status, target, results, style_import, integrity, started)
+        return _report(status, target, results, style_import, integrity, started, template_package)
 
 
 def _preorder(render_tree: RenderTree, node_id: str):
@@ -95,6 +100,7 @@ def _report(
     style_import: Dict[str, Any],
     integrity: Dict[str, Any],
     started: float,
+    template_package: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     return {
         "schema_version": "render-report-v2",
@@ -102,6 +108,7 @@ def _report(
         "status": status,
         "output_docx": str(target),
         "style_import": style_import,
+        "template_package_import": template_package or {"status": "not_run"},
         "operations": operations,
         "success_operations": sum(1 for item in operations if item["status"] == "success"),
         "failed_operations": sum(1 for item in operations if item["status"] in {"failed", "blocked"}),

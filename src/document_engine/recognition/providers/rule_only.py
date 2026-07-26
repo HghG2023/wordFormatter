@@ -46,11 +46,17 @@ class RuleOnlyDecisionProvider:
             )
             caption = next((item for item in ordered if str(item.get("supports_role", "")).startswith("caption.") and item.get("supports_role") in allowed), None)
             heading = next((item for item in ordered if str(item.get("supports_role", "")).startswith("heading.level_") and item.get("supports_role") in allowed and float(item.get("weight", 0)) >= 0.8), None)
+            explicit_heading = next(
+                (item for item in ordered if item.get("rule_id") == "explicit_heading_pattern" and item.get("supports_role") in allowed),
+                None,
+            )
             title_evidence = [item for item in ordered if item.get("supports_role") == "document_title"]
-            strong_title = next((item for item in title_evidence if item.get("rule_id") == "word_title_style"), None)
-            if strong_title is None and len(title_evidence) >= 3:
-                strong_title = max(title_evidence, key=lambda item: float(item.get("weight", 0)))
-            selected = reserved or caption or strong_title or heading
+            strong_title = None
+            if len(title_evidence) >= 3:
+                strong_title = dict(max(title_evidence, key=lambda item: float(item.get("weight", 0))))
+                strongest = float(strong_title.get("weight", 0))
+                strong_title["weight"] = min(0.92, strongest + 0.08 * (len(title_evidence) - 1))
+            selected = reserved or caption or explicit_heading or strong_title or heading
         if selected is None:
             body = next((item for item in ordered if item.get("supports_role") == "paragraph.normal"), None)
             selected = body or {"supports_role": "paragraph.normal", "weight": 0.65, "rule_id": "rule_default_body"}

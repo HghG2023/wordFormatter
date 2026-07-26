@@ -18,11 +18,11 @@ from document_engine.renderer.word_renderer import render_word
 from document_engine.render_tree.builder import build_render_tree
 from document_engine.render_tree.serializer import save_render_tree
 from document_engine.template.loader import DEFAULT_TEMPLATE_PROFILE, load_template_bundle
-from document_engine.template_style.builder import DEFAULT_REQUIRED_SEMANTIC_IDS, build_template_anchors
+from document_engine.template_style.builder import build_template_anchors
 from document_engine.tree.builder import build_document_tree
 from document_engine.tree.serializer import save_document_tree
 from document_engine.utils.file_utils import ensure_dir, timestamped_run_dir
-from document_engine.utils.json_io import to_json_file
+from document_engine.utils.json_io import from_json_file, to_json_file
 from document_engine.contracts.job_manifest import EngineConfig
 from document_engine.input.package_inventory import inspect_docx_package
 from document_engine.template.style_catalog import build_style_catalog
@@ -33,8 +33,10 @@ from document_engine.workflow.prepare import prepare_document
 from document_engine.workflow.process import process_document
 from document_engine.recognition.providers.openai_compatible_provider import (
     ALLOWED_PROVIDER_CONFIG_KEYS,
+    OpenAICompatibleProvider,
     normalize_provider_type,
 )
+from document_engine.recognition.providers.rule_only import RuleOnlyDecisionProvider
 
 
 def process_one(
@@ -159,8 +161,17 @@ def build_parser() -> argparse.ArgumentParser:
     build_template = subparsers.add_parser("build-template", help="Build and cache template style anchors.")
     build_template.add_argument("--template", required=True)
     build_template.add_argument("--repository", default="template_repository")
-    build_template.add_argument("--required-semantic-ids", default=",".join(DEFAULT_REQUIRED_SEMANTIC_IDS))
+    build_template.add_argument(
+        "--required-semantic-ids",
+        default="",
+        help="Optional roles that must exist; omitted roles are candidates only and do not block template registration.",
+    )
     build_template.add_argument("--force", action="store_true")
+    build_template.add_argument("--provider", choices=["rule-only", "openai", "dashscope", "openai-compatible"], default="rule-only")
+    build_template.add_argument("--provider-config", help="UTF-8 JSON containing non-secret provider settings.")
+    build_template.add_argument("--full-scan-paragraph-limit", type=int, default=400)
+    build_template.add_argument("--max-sampled-paragraphs", type=int, default=240)
+    build_template.add_argument("--max-sampled-tables", type=int, default=40)
 
     process = subparsers.add_parser("process", help="Run prepare, semantic decision, compile, and quality gates.")
     _add_common_process_arguments(process)
@@ -174,7 +185,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     validate_template = subparsers.add_parser("validate-template", help="Validate a template profile and concrete DOCX styles.")
     validate_template.add_argument("--template", required=True)
-    validate_template.add_argument("--template-type", choices=["auto", "docx-bundle", "json-profile", "template-uid"], default="auto")
+    validate_template.add_argument("--template-type", choices=["auto", "docx-template", "docx-bundle", "json-profile", "template-uid"], default="auto")
     validate_template.add_argument("--template-repository", default="template_repository")
     validate_template.add_argument("--input-docx", help="Required for a JSON profile to validate styles against a target DOCX.")
 
@@ -189,7 +200,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "build-template":
         required = _split_csv(args.required_semantic_ids)
-        result = build_template_anchors(args.template, repository_root=args.repository, required_semantic_ids=required, force=args.force)
+        normalized_provider = normalize_provider_type(args.provider)
+        decision_provider = (
+            RuleOnlyDecisionProvider()
+            if normalized_provider == "rule-only"
+            else OpenAICompatibleProvider.from_config(normalized_provider, _load_provider_config(args.provider_config))
+        )
+        result = build_template_anchors(
+            args.template,
+            repository_root=args.repository,
+            required_semantic_ids=required,
+            force=args.force,
+            decision_provider=decision_provider,
+            full_scan_paragraph_limit=args.full_scan_paragraph_limit,
+            max_sampled_paragraphs=args.max_sampled_paragraphs,
+            max_sampled_tables=args.max_sampled_tables,
+        )
         print(
             {
                 "success": result["success"],
@@ -242,17 +268,23 @@ def main(argv: list[str] | None = None) -> int:
         return _exit_code(result.get("status"))
     if args.command in {"prepare", "process"}:
         config = _config_from_args(args)
-        provider_config = _load_provider_config(args.provider_config)
         if args.command == "prepare":
-            result = prepare_document(
-                args.input,
-                args.template,
-                args.output,
-                config=config,
-                template_type=args.template_type,
-                template_repository=args.template_repository,
-            )
+            try:
+                result = prepare_document(
+                    args.input,
+                    args.template,
+                    args.output,
+                    config=config,
+                    template_type=args.template_type,
+                    template_repository=args.template_repository,
+                )
+            except Exception:
+                terminal_result = Path(args.output) / "run_result.json"
+                if not terminal_result.exists():
+                    raise
+                result = from_json_file(terminal_result)
         else:
+            provider_config = _load_provider_config(args.provider_config)
             result = process_document(
                 args.input,
                 args.template,
@@ -271,8 +303,8 @@ def main(argv: list[str] | None = None) -> int:
 
 def _add_common_process_arguments(command: argparse.ArgumentParser) -> None:
     command.add_argument("--input", required=True, help="Source DOCX path.")
-    command.add_argument("--template", help="Template bundle, JSON profile, or template uid.")
-    command.add_argument("--template-type", choices=["auto", "docx-bundle", "json-profile", "template-uid"], default="auto")
+    command.add_argument("--template", help="Formatted DOCX, template bundle, JSON profile, or template uid.")
+    command.add_argument("--template-type", choices=["auto", "docx-template", "docx-bundle", "json-profile", "template-uid"], default="auto")
     command.add_argument("--template-repository", default="template_repository")
     command.add_argument("--output", required=True, help="Workspace path for prepare, output root for process.")
     command.add_argument("--recognition-mode", choices=["hybrid-strict", "hybrid-permissive", "rules-only", "external-file"])

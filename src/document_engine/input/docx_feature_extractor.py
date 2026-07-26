@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Any, Dict
 
 from docx.document import Document as DocumentObject
+from docx.oxml.ns import qn
+from docx.shared import Pt
 from lxml import etree
 
 from .docx_block_stream import DocxBlock
@@ -40,17 +42,20 @@ def _paragraph_features(block: DocxBlock, document: DocumentObject) -> Dict[str,
     italic_weight = 0
     run_signatures = []
     for run, weight in zip(runs, weighted_lengths):
-        font_name = run.font.name or ""
-        font_size = int(run.font.size) if run.font.size is not None else None
+        font_name = _effective_run_font_value(run, paragraph, document, "name") or ""
+        effective_size = _effective_run_font_value(run, paragraph, document, "size")
+        font_size = int(effective_size) if effective_size is not None else None
+        bold = _effective_run_font_value(run, paragraph, document, "bold")
+        italic = _effective_run_font_value(run, paragraph, document, "italic")
         if font_name:
             fonts[font_name] += weight
         if font_size is not None:
             sizes[font_size] += weight
-        if run.bold is True:
+        if bold is True:
             bold_weight += weight
-        if run.italic is True:
+        if italic is True:
             italic_weight += weight
-        run_signatures.append((font_name, font_size, run.bold, run.italic, run.font.superscript, run.font.subscript))
+        run_signatures.append((font_name, font_size, bold, italic, run.font.superscript, run.font.subscript))
 
     fmt = paragraph.paragraph_format
     style = paragraph.style
@@ -70,7 +75,7 @@ def _paragraph_features(block: DocxBlock, document: DocumentObject) -> Dict[str,
         "uniform_run_format": len(set(run_signatures)) <= 1,
     }
     layout_features = {
-        "alignment": _json_value(fmt.alignment),
+        "alignment": _json_value(_effective_paragraph_alignment(paragraph)),
         "left_indent": _length(fmt.left_indent),
         "first_line_indent": _length(fmt.first_line_indent),
         "space_before": _length(fmt.space_before),
@@ -81,6 +86,8 @@ def _paragraph_features(block: DocxBlock, document: DocumentObject) -> Dict[str,
         "page_break_before": fmt.page_break_before,
         "has_page_break": block.has_page_break,
         "has_section_break": block.has_section_break,
+        "outline_level": _paragraph_outline_level(paragraph),
+        "numbering_level": _paragraph_numbering_level(paragraph),
     }
     content_features = {
         "has_image": bool(relationship_facts),
@@ -197,3 +204,112 @@ def _json_value(value: Any) -> int | str | None:
         return int(value)
     except (TypeError, ValueError):
         return str(value)
+
+
+def _paragraph_outline_level(paragraph) -> int | None:
+    direct = _xml_level(getattr(paragraph._p, "pPr", None), "outlineLvl")
+    if direct is not None:
+        return direct if 0 <= direct <= 8 else None
+    current = paragraph.style
+    seen: set[str] = set()
+    while current is not None:
+        style_id = str(getattr(current, "style_id", "") or id(current))
+        if style_id in seen:
+            break
+        seen.add(style_id)
+        level = _xml_level(getattr(current.element, "pPr", None), "outlineLvl")
+        if level is not None:
+            return level if 0 <= level <= 8 else None
+        current = getattr(current, "base_style", None)
+    return None
+
+
+def _paragraph_numbering_level(paragraph) -> int | None:
+    direct = _xml_level(getattr(paragraph._p, "pPr", None), "ilvl", container="numPr")
+    if direct is not None:
+        return direct
+    current = paragraph.style
+    seen: set[str] = set()
+    while current is not None:
+        style_id = str(getattr(current, "style_id", "") or id(current))
+        if style_id in seen:
+            break
+        seen.add(style_id)
+        level = _xml_level(getattr(current.element, "pPr", None), "ilvl", container="numPr")
+        if level is not None:
+            return level
+        current = getattr(current, "base_style", None)
+    return None
+
+
+def _effective_run_font_value(run, paragraph, document: DocumentObject, attribute: str) -> Any:
+    direct = getattr(run.font, attribute)
+    if direct is not None:
+        return direct
+    for style in (_style_chain(getattr(run, "style", None)), _style_chain(paragraph.style)):
+        for current in style:
+            value = getattr(current.font, attribute)
+            if value is not None:
+                return value
+    return _doc_default_run_value(document, attribute)
+
+
+def _effective_paragraph_alignment(paragraph) -> Any:
+    direct = paragraph.paragraph_format.alignment
+    if direct is not None:
+        return direct
+    for style in _style_chain(paragraph.style):
+        value = style.paragraph_format.alignment
+        if value is not None:
+            return value
+    return None
+
+
+def _style_chain(style) -> list[Any]:
+    chain: list[Any] = []
+    seen: set[str] = set()
+    current = style
+    while current is not None:
+        style_id = str(getattr(current, "style_id", "") or id(current))
+        if style_id in seen:
+            break
+        seen.add(style_id)
+        chain.append(current)
+        current = getattr(current, "base_style", None)
+    return chain
+
+
+def _doc_default_run_value(document: DocumentObject, attribute: str) -> Any:
+    r_pr = document.styles.element.find("./" + qn("w:docDefaults") + "/" + qn("w:rPrDefault") + "/" + qn("w:rPr"))
+    if r_pr is None:
+        return None
+    if attribute == "size":
+        element = r_pr.find(qn("w:sz"))
+        try:
+            return Pt(int(element.get(qn("w:val"))) / 2) if element is not None else None
+        except (TypeError, ValueError):
+            return None
+    if attribute in {"bold", "italic"}:
+        element = r_pr.find(qn("w:b" if attribute == "bold" else "w:i"))
+        if element is None:
+            return None
+        return str(element.get(qn("w:val"), "1")).lower() not in {"0", "false", "off", "no"}
+    if attribute == "name":
+        element = r_pr.find(qn("w:rFonts"))
+        if element is None:
+            return None
+        return element.get(qn("w:ascii")) or element.get(qn("w:hAnsi")) or element.get(qn("w:eastAsia"))
+    return None
+
+
+def _xml_level(p_pr, name: str, *, container: str | None = None) -> int | None:
+    if p_pr is None:
+        return None
+    parent = p_pr.find(qn(f"w:{container}")) if container else p_pr
+    element = parent.find(qn(f"w:{name}")) if parent is not None else None
+    if element is None:
+        return None
+    try:
+        return int(element.get(qn("w:val")))
+    except (TypeError, ValueError):
+        return None

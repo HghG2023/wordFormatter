@@ -3,7 +3,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import os
+import posixpath
 import time
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, Iterable
 
@@ -67,8 +69,10 @@ def import_template_style_dependencies(
         for item in style_bindings.get("bindings", [])
         if str(item.get("style_id", "")).strip()
     }
-    roots = requested | set(template_defaults.values())
+    furniture_style_ids = _template_header_footer_style_ids(template_path)
+    roots = requested | set(template_defaults.values()) | furniture_style_ids
     missing.extend(sorted(f"styleId:{style_id}" for style_id in requested if style_id not in source_styles))
+    missing.extend(sorted(f"styleId:{style_id}" for style_id in furniture_style_ids if style_id not in source_styles))
 
     source_numbering = _numbering_root(source)
     target_numbering = _numbering_root(target)
@@ -111,6 +115,8 @@ def import_template_style_dependencies(
     reused: list[str] = []
     replaced: list[str] = []
     replacements: list[Dict[str, Any]] = []
+    style_name_conflicts = _plan_style_name_conflicts(source_styles, target_styles, closure, conflict_policy)
+    conflicts.extend(style_name_conflicts["conflicts"])
     for style_id in closure:
         source_style = source_styles[style_id]
         existing = target_styles.get(style_id)
@@ -157,6 +163,7 @@ def import_template_style_dependencies(
             missing=missing,
             conflicts=conflicts,
             numbering=numbering_plan["report"],
+            furniture_style_ids=sorted(furniture_style_ids),
         )
 
     for action in style_actions:
@@ -165,10 +172,18 @@ def import_template_style_dependencies(
             _replace_in_place(target.styles.element, action["target"], clone)
         else:
             target.styles.element.append(clone)
+    renamed_conflicting_styles = _apply_style_name_conflict_plan(style_name_conflicts)
     demoted_defaults = _demote_non_template_defaults(target, template_defaults)
     _apply_numbering_plan(target_numbering, numbering_plan)
+    doc_defaults = _apply_doc_defaults(source, target)
 
-    changed = bool(style_actions or demoted_defaults or numbering_plan["actions"])
+    changed = bool(
+        style_actions
+        or renamed_conflicting_styles
+        or demoted_defaults
+        or numbering_plan["actions"]
+        or doc_defaults["changed"]
+    )
     temporary = target_path.with_name(f".{target_path.name}.style-import.docx")
     validation: Dict[str, Any]
     try:
@@ -188,6 +203,7 @@ def import_template_style_dependencies(
             source_abstracts,
             num_ids,
             abstract_ids,
+            _doc_defaults(source),
         )
         if validation["status"] != "passed":
             return _report(
@@ -201,6 +217,9 @@ def import_template_style_dependencies(
                 demoted=demoted_defaults,
                 replacements=replacements,
                 numbering=numbering_plan["report"],
+                doc_defaults=doc_defaults,
+                furniture_style_ids=sorted(furniture_style_ids),
+                renamed_conflicting_styles=renamed_conflicting_styles,
                 validation=validation,
             )
         if changed:
@@ -221,6 +240,9 @@ def import_template_style_dependencies(
             demoted=demoted_defaults,
             replacements=replacements,
             numbering=numbering_plan["report"],
+            doc_defaults=doc_defaults,
+            furniture_style_ids=sorted(furniture_style_ids),
+            renamed_conflicting_styles=renamed_conflicting_styles,
             validation=validation,
         )
     finally:
@@ -238,6 +260,9 @@ def import_template_style_dependencies(
         demoted=demoted_defaults,
         replacements=replacements,
         numbering=numbering_plan["report"],
+        doc_defaults=doc_defaults,
+        furniture_style_ids=sorted(furniture_style_ids),
+        renamed_conflicting_styles=renamed_conflicting_styles,
         validation=validation,
     )
 
@@ -381,6 +406,7 @@ def _validate_applied_state(
     source_abstracts: Dict[str, Any],
     num_ids: set[str],
     abstract_ids: set[str],
+    expected_doc_defaults: Any | None,
 ) -> Dict[str, Any]:
     issues: list[Dict[str, Any]] = []
     applied = Document(str(path))
@@ -406,6 +432,22 @@ def _validate_applied_state(
             )
         if _canonical(actual) != _canonical(expected):
             issues.append({"code": "applied_style_definition_mismatch", "style_id": style_id, "blocking": True})
+        expected_name = _normalized_style_name(_style_name(expected))
+        duplicate_name_ids = sorted(
+            candidate_id
+            for candidate_id, candidate in applied_styles.items()
+            if candidate_id != style_id and _normalized_style_name(_style_name(candidate)) == expected_name
+        )
+        if expected_name and duplicate_name_ids:
+            issues.append(
+                {
+                    "code": "applied_template_style_name_ambiguous",
+                    "style_id": style_id,
+                    "style_name": _style_name(expected),
+                    "conflicting_style_ids": duplicate_name_ids,
+                    "blocking": True,
+                }
+            )
     for style_type, expected_id in template_defaults.items():
         actual_ids = sorted(
             style_id
@@ -422,6 +464,14 @@ def _validate_applied_state(
                     "blocking": True,
                 }
             )
+    actual_doc_defaults = _doc_defaults(applied)
+    if expected_doc_defaults is None:
+        if actual_doc_defaults is not None:
+            issues.append({"code": "applied_doc_defaults_unexpected", "blocking": True})
+    elif actual_doc_defaults is None:
+        issues.append({"code": "applied_doc_defaults_missing", "blocking": True})
+    elif _canonical(actual_doc_defaults) != _canonical(expected_doc_defaults):
+        issues.append({"code": "applied_doc_defaults_mismatch", "blocking": True})
     applied_numbering = _numbering_root(applied)
     applied_nums, applied_abstracts, numbering_issues = _index_numbering(applied_numbering, "output")
     issues.extend({**issue, "blocking": True} for issue in numbering_issues)
@@ -460,6 +510,150 @@ def _demote_non_template_defaults(target: Any, template_defaults: Dict[str, str]
         _remove_attr_local(style, "default")
         demoted.append(style_id)
     return sorted(set(demoted))
+
+
+def _plan_style_name_conflicts(
+    source_styles: Dict[str, Any],
+    target_styles: Dict[str, Any],
+    closure: Iterable[str],
+    conflict_policy: str,
+) -> Dict[str, Any]:
+    closure_ids = set(closure)
+    source_names: Dict[str, list[str]] = {}
+    for style_id in closure_ids:
+        normalized = _normalized_style_name(_style_name(source_styles[style_id]))
+        if normalized:
+            source_names.setdefault(normalized, []).append(style_id)
+    conflicts: list[Dict[str, Any]] = []
+    actions: list[Dict[str, Any]] = []
+    for normalized, source_ids in source_names.items():
+        if len(source_ids) > 1:
+            conflicts.append(
+                {
+                    "code": "template_style_name_ambiguous",
+                    "style_name": _style_name(source_styles[source_ids[0]]),
+                    "style_ids": sorted(source_ids),
+                    "blocking": True,
+                }
+            )
+            continue
+        owner_id = source_ids[0]
+        for target_id, target_style in target_styles.items():
+            if target_id == owner_id or target_id in closure_ids:
+                continue
+            if _normalized_style_name(_style_name(target_style)) != normalized:
+                continue
+            if conflict_policy == "block":
+                conflicts.append(
+                    {
+                        "code": "style_name_conflict",
+                        "template_style_id": owner_id,
+                        "target_style_id": target_id,
+                        "style_name": _style_name(target_style),
+                        "blocking": True,
+                    }
+                )
+            else:
+                actions.append(
+                    {
+                        "target": target_style,
+                        "template_style_id": owner_id,
+                        "target_style_id": target_id,
+                        "old_name": _style_name(target_style),
+                        "new_name": f"Source {_style_name(target_style)} [{target_id}]",
+                    }
+                )
+    return {"actions": actions, "conflicts": conflicts}
+
+
+def _apply_style_name_conflict_plan(plan: Dict[str, Any]) -> list[Dict[str, str]]:
+    applied: list[Dict[str, str]] = []
+    for action in plan["actions"]:
+        name = next(
+            (child for child in action["target"] if etree.QName(child).localname == "name"),
+            None,
+        )
+        if name is None:
+            raise ValueError(f"Target style has no name element: {action['target_style_id']}")
+        for key in list(name.attrib):
+            if etree.QName(key).localname == "val":
+                name.set(key, action["new_name"])
+                break
+        applied.append({key: value for key, value in action.items() if key != "target"})
+    return applied
+
+
+def _normalized_style_name(value: str) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
+def _doc_defaults(document: Any) -> Any | None:
+    return next(
+        (child for child in document.styles.element if etree.QName(child).localname == "docDefaults"),
+        None,
+    )
+
+
+def _template_header_footer_style_ids(path: Path) -> set[str]:
+    """Collect styles actually used by the template section furniture we copy."""
+
+    w_ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    rel_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
+    with zipfile.ZipFile(path) as archive:
+        names = set(archive.namelist())
+        document = etree.fromstring(archive.read("word/document.xml"), parser=parser)
+        relationships = etree.fromstring(archive.read("word/_rels/document.xml.rels"), parser=parser)
+        sections = document.findall(f".//{{{w_ns}}}sectPr")
+        if not sections:
+            return set()
+        relation_index = {
+            str(item.get("Id", "")): item
+            for item in relationships.findall(f"{{{rel_ns}}}Relationship")
+        }
+        style_ids: set[str] = set()
+        for reference in sections[-1]:
+            if etree.QName(reference).localname not in {"headerReference", "footerReference"}:
+                continue
+            relationship_id = reference.get(f"{{{r_ns}}}id")
+            relation = relation_index.get(str(relationship_id or ""))
+            if relation is None:
+                continue
+            target = str(relation.get("Target", ""))
+            part_name = posixpath.normpath(posixpath.join("word", target)) if not target.startswith("/") else target.lstrip("/")
+            if part_name not in names:
+                continue
+            root = etree.fromstring(archive.read(part_name), parser=parser)
+            for element in root.iter():
+                if etree.QName(element).localname not in {"pStyle", "rStyle", "tblStyle"}:
+                    continue
+                value = _attr_local(element, "val")
+                if value:
+                    style_ids.add(value)
+        return style_ids
+
+
+def _apply_doc_defaults(source: Any, target: Any) -> Dict[str, Any]:
+    """Make the template's inherited run and paragraph defaults authoritative."""
+
+    expected = _doc_defaults(source)
+    existing = _doc_defaults(target)
+    if expected is None:
+        if existing is None:
+            return {"changed": False, "action": "absent_in_both"}
+        target.styles.element.remove(existing)
+        return {"changed": True, "action": "removed"}
+    if existing is not None and _canonical(existing) == _canonical(expected):
+        return {"changed": False, "action": "reused", "sha256": _canonical_hash(expected)}
+    clone = copy.deepcopy(expected)
+    if existing is None:
+        target.styles.element.insert(0, clone)
+        action = "imported"
+    else:
+        _replace_in_place(target.styles.element, existing, clone)
+        action = "replaced"
+    return {"changed": True, "action": action, "sha256": _canonical_hash(expected)}
 
 
 def _index_styles(document: Any) -> tuple[Dict[str, Any], list[str], bool]:
@@ -665,6 +859,9 @@ def _report(
     missing: list[str] | None = None,
     conflicts: list[Dict[str, Any]] | None = None,
     numbering: Dict[str, Any] | None = None,
+    doc_defaults: Dict[str, Any] | None = None,
+    furniture_style_ids: list[str] | None = None,
+    renamed_conflicting_styles: list[Dict[str, str]] | None = None,
     validation: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     return {
@@ -680,6 +877,9 @@ def _report(
         "missing_dependencies": missing or [],
         "conflicts": conflicts or [],
         "numbering": numbering or _empty_numbering_report(),
+        "doc_defaults": doc_defaults or {"changed": False, "action": "not_run"},
+        "furniture_style_ids": furniture_style_ids or [],
+        "renamed_conflicting_styles": renamed_conflicting_styles or [],
         "validation": validation or {"status": "not_run", "issues": []},
         "duration_ms": round((time.perf_counter() - started) * 1000, 3),
     }

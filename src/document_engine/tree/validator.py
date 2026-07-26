@@ -4,6 +4,7 @@ from typing import Dict, List, Set
 
 from document_engine.contracts.semantic_roles import ROLE_REGISTRY
 from document_engine.contracts.source_reference import source_id_of
+from document_engine.recognition.rule_evidence import explicit_heading_level
 from document_engine.utils.errors import ValidationError
 
 from .schema import DocumentTree
@@ -43,9 +44,37 @@ def validate_document_tree(tree: DocumentTree) -> List[Dict[str, object]]:
             parent = tree.nodes[node.parent_id]
             if parent.node_type == "heading" and int(parent.metadata.get("level", 0)) >= int(node.metadata.get("level", 0)):
                 issues.append({"code": "heading_parent_level_invalid", "node_id": node_id})
+        if node.node_type == "heading":
+            encoded_level = explicit_heading_level(node.text)
+            actual_level = int(node.metadata.get("level", 0))
+            hierarchy_repair_from = node.metadata.get("original_level")
+            if encoded_level is not None and encoded_level != actual_level and hierarchy_repair_from != encoded_level:
+                issues.append(
+                    {
+                        "code": "heading_text_level_mismatch",
+                        "node_id": node_id,
+                        "encoded_level": encoded_level,
+                        "actual_level": actual_level,
+                    }
+                )
         target_id = node.metadata.get("target_node_id")
         if target_id and target_id not in tree.nodes:
             issues.append({"code": "caption_target_missing", "node_id": node_id, "target_node_id": target_id})
+        elif target_id and node.node_type == "caption":
+            target = tree.nodes[target_id]
+            caption_type = str(node.metadata.get("caption_type", ""))
+            if target.node_type != caption_type:
+                issues.append(
+                    {
+                        "code": "caption_target_type_mismatch",
+                        "node_id": node_id,
+                        "target_node_id": target_id,
+                        "caption_type": caption_type,
+                        "target_type": target.node_type,
+                    }
+                )
+            if target.metadata.get("caption_node_id") != node_id:
+                issues.append({"code": "caption_binding_not_reciprocal", "node_id": node_id, "target_node_id": target_id})
     if title_count > 1:
         issues.append({"code": "document_title_not_unique", "count": title_count})
 

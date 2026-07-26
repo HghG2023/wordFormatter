@@ -6,6 +6,7 @@ from typing import Any, Dict
 
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 from lxml import etree
 
 from document_engine.contracts.source_reference import source_id_of
@@ -66,7 +67,13 @@ def execute_operation(operation: Dict[str, Any], locator_or_indexes: SourceLocat
         elif op in {"apply_paragraph_style", "apply_table_style"}:
             result.actual_value = _apply_exact_style(target, operation.get("value"))
         elif op == "clear_direct_formatting":
-            result.actual_value = _clear_direct_formatting(target, str(operation.get("value", "safe")))
+            result.actual_value = _clear_direct_formatting(
+                target,
+                str(operation.get("value", "safe")),
+                semantic_role=str(operation.get("metadata", {}).get("semantic_role", "")),
+            )
+        elif op == "suppress_style_numbering":
+            result.actual_value = _suppress_style_numbering(target)
         elif op == "set_keep_with_next":
             target.paragraph_format.keep_with_next = bool(operation.get("value", True))
             result.actual_value = target.paragraph_format.keep_with_next
@@ -100,6 +107,10 @@ def execute_operation(operation: Dict[str, Any], locator_or_indexes: SourceLocat
                 raise ValueError(f"Unsupported alignment: {value}")
             target.alignment = alignment
             result.actual_value = value
+        elif op == "resize_images":
+            result.actual_value = _resize_images(target, operation.get("value"))
+        elif op == "repeat_table_header":
+            result.actual_value = _repeat_table_header(target, bool(operation.get("value", True)))
         else:
             result.status = "unsupported"
             result.message = f"Unsupported operation: {op}"
@@ -162,29 +173,171 @@ def _apply_exact_style(target: Any, value: Any) -> Dict[str, str]:
     return {"style_id": actual, "style_name": getattr(target.style, "name", style_name)}
 
 
-def _clear_direct_formatting(target: Any, policy: str) -> str:
+def _clear_direct_formatting(target: Any, policy: str, *, semantic_role: str = "") -> Dict[str, Any] | str:
     if policy == "none":
         return "none"
     paragraph_element = getattr(target, "_p", None)
     if paragraph_element is None:
         return "not_applicable"
-    # Safe mode removes only paragraph-mark run properties. It never touches
-    # content runs, hyperlinks, fields, formulas, drawings, or revision markup.
+    # Applying a paragraph style does not remove direct formatting. Normalize
+    # the style-owned paragraph properties so the selected template style and
+    # its docDefaults can actually control layout.
+    removable_paragraph_properties = {
+        "adjustRightInd",
+        "autoSpaceDE",
+        "autoSpaceDN",
+        "bidi",
+        "cnfStyle",
+        "contextualSpacing",
+        "divId",
+        "framePr",
+        "ind",
+        "jc",
+        "keepLines",
+        "keepNext",
+        "kinsoku",
+        "mirrorIndents",
+        "outlineLvl",
+        "overflowPunct",
+        "pageBreakBefore",
+        "pBdr",
+        "rPr",
+        "shd",
+        "snapToGrid",
+        "spacing",
+        "suppressAutoHyphens",
+        "suppressLineNumbers",
+        "tabs",
+        "textAlignment",
+        "textDirection",
+        "textboxTightWrap",
+        "topLinePunct",
+        "widowControl",
+        "wordWrap",
+    }
     ppr = next((child for child in paragraph_element if etree.QName(child).localname == "pPr"), None)
+    paragraph_properties_removed = 0
     if ppr is not None:
         for child in list(ppr):
-            if etree.QName(child).localname == "rPr":
+            if etree.QName(child).localname in removable_paragraph_properties:
                 ppr.remove(child)
-    if policy == "aggressive":
-        removable = {"rFonts", "b", "bCs", "i", "iCs", "u", "color", "sz", "szCs", "highlight", "shd"}
-        for run in getattr(target, "runs", []):
-            rpr = getattr(run._r, "rPr", None)
-            if rpr is None:
-                continue
-            for child in list(rpr):
-                if etree.QName(child).localname in removable:
-                    rpr.remove(child)
-    return policy
+                paragraph_properties_removed += 1
+
+    # Safe mode removes font metrics and decorative overrides that compete
+    # with the template while preserving intentional inline emphasis in body
+    # text. Headings, titles, and captions are entirely role-owned, so their
+    # direct bold/italic/underline also has to yield to the template style.
+    removable_run_properties = {
+        "bdr",
+        "caps",
+        "color",
+        "dstrike",
+        "eastAsianLayout",
+        "effect",
+        "emboss",
+        "em",
+        "fitText",
+        "highlight",
+        "imprint",
+        "kern",
+        "lang",
+        "outline",
+        "position",
+        "rFonts",
+        "shadow",
+        "shd",
+        "smallCaps",
+        "spacing",
+        "strike",
+        "sz",
+        "szCs",
+        "w",
+    }
+    role_owns_emphasis = semantic_role in {"document.title", "document_title"} or semantic_role.startswith("heading.") or semantic_role.startswith("caption.")
+    if policy == "aggressive" or role_owns_emphasis:
+        removable_run_properties.update({"b", "bCs", "i", "iCs", "u", "vertAlign"})
+
+    run_properties_removed = 0
+    runs_visited = 0
+    # Materialize first because removing an empty rPr while walking lxml's
+    # live iterator can skip the following sibling run.
+    run_elements = [element for element in paragraph_element.iter() if etree.QName(element).localname == "r"]
+    for run_element in run_elements:
+        runs_visited += 1
+        rpr = next((child for child in run_element if etree.QName(child).localname == "rPr"), None)
+        if rpr is None:
+            continue
+        for child in list(rpr):
+            if etree.QName(child).localname in removable_run_properties:
+                rpr.remove(child)
+                run_properties_removed += 1
+        if len(rpr) == 0 and not rpr.attrib:
+            run_element.remove(rpr)
+    return {
+        "policy": policy,
+        "semantic_role": semantic_role,
+        "paragraph_properties_removed": paragraph_properties_removed,
+        "runs_visited": runs_visited,
+        "run_properties_removed": run_properties_removed,
+    }
+
+
+def _suppress_style_numbering(target: Any) -> Dict[str, Any]:
+    """Disable inherited list numbering while preserving a literal source prefix."""
+
+    paragraph_element = getattr(target, "_p", None)
+    if paragraph_element is None:
+        raise ValueError("suppress_style_numbering requires a paragraph target")
+    paragraph_properties = paragraph_element.get_or_add_pPr()
+    for child in list(paragraph_properties):
+        if etree.QName(child).localname == "numPr":
+            paragraph_properties.remove(child)
+    numbering_properties = OxmlElement("w:numPr")
+    number_id = OxmlElement("w:numId")
+    number_id.set(qn("w:val"), "0")
+    numbering_properties.append(number_id)
+    paragraph_properties.append(numbering_properties)
+    return {"suppressed": True, "num_id": 0, "reason": "literal_source_numbering_preserved"}
+
+
+def _resize_images(target: Any, value: Any) -> Dict[str, Any]:
+    if not isinstance(value, dict) or float(value.get("max_width_inches", 0) or 0) <= 0:
+        raise ValueError("resize_images requires a positive max_width_inches value")
+    paragraph_element = getattr(target, "_p", None)
+    if paragraph_element is None:
+        raise ValueError("resize_images requires a paragraph target")
+    max_width_emu = int(float(value["max_width_inches"]) * 914400)
+    extents = [element for element in paragraph_element.iter() if etree.QName(element).localname == "extent"]
+    changed = 0
+    for extent in extents:
+        width = int(extent.get("cx", "0") or 0)
+        height = int(extent.get("cy", "0") or 0)
+        if width <= max_width_emu or width <= 0 or height <= 0:
+            continue
+        ratio = max_width_emu / width
+        extent.set("cx", str(max_width_emu))
+        extent.set("cy", str(max(1, round(height * ratio))))
+        changed += 1
+    return {
+        "max_width_inches": float(value["max_width_inches"]),
+        "extent_elements_found": len(extents),
+        "extent_elements_resized": changed,
+    }
+
+
+def _repeat_table_header(target: Any, enabled: bool) -> Dict[str, Any]:
+    rows = getattr(target, "rows", None)
+    if rows is None:
+        raise ValueError("repeat_table_header requires a table target")
+    if not rows:
+        return {"enabled": enabled, "header_rows": 0}
+    tr_pr = rows[0]._tr.get_or_add_trPr()
+    existing = [child for child in tr_pr if etree.QName(child).localname == "tblHeader"]
+    for child in existing:
+        tr_pr.remove(child)
+    if enabled:
+        tr_pr.append(OxmlElement("w:tblHeader"))
+    return {"enabled": enabled, "header_rows": 1}
 
 
 def _finish(result: OperationResult, started: float) -> OperationResult:

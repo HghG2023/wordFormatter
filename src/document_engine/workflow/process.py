@@ -13,6 +13,7 @@ from document_engine.recognition.providers.rule_only import RuleOnlyDecisionProv
 from document_engine.utils.errors import DocumentEngineError
 from document_engine.utils.file_utils import timestamped_run_dir
 from document_engine.utils.json_io import from_json_file
+from document_engine.utils.json_io import to_json_file
 
 from .compile import compile_workspace
 from .prepare import prepare_document
@@ -32,22 +33,60 @@ def process_document(
 ) -> Dict[str, Any]:
     """Run prepare, provider decision, and replayable compile as one workflow."""
 
-    effective = config or EngineConfig()
-    effective.validate()
     workspace = timestamped_run_dir(output_root, input_path)
-    prepared = prepare_document(
-        input_path,
-        template,
-        workspace,
-        config=effective,
-        template_type=template_type,
-        template_repository=template_repository,
-        require_empty_workspace=True,
-    )
-    request = StructureDecisionRequest.from_dict(from_json_file(prepared["decision_request"]), validate=True)
-    selected = provider or _provider_for(effective, provider_config or {}, decision_response_path)
-    response = selected.decide(request)
-    return compile_workspace(workspace, response=response)
+    effective = config or EngineConfig()
+    try:
+        effective.validate()
+        selected = provider or _provider_for(effective, provider_config or {}, decision_response_path)
+        template_provider = selected if effective.recognition_mode != "external-file" else RuleOnlyDecisionProvider()
+        prepared = prepare_document(
+            input_path,
+            template,
+            workspace,
+            config=effective,
+            template_type=template_type,
+            template_repository=template_repository,
+            require_empty_workspace=True,
+            template_decision_provider=template_provider,
+        )
+        request = StructureDecisionRequest.from_dict(from_json_file(prepared["decision_request"]), validate=True)
+        _append_audit(workspace, {"stage": "provider", "status": "started", "provider_type": getattr(selected, "provider_type", type(selected).__name__)})
+        response = selected.decide(request)
+        _append_audit(
+            workspace,
+            {
+                "stage": "provider",
+                "status": "success",
+                "provider_type": response.provider.provider_type,
+                "model": response.provider.model,
+                "warning_count": len(response.warnings),
+            },
+        )
+        return compile_workspace(workspace, response=response)
+    except Exception as exc:
+        error = exc if isinstance(exc, DocumentEngineError) else DocumentEngineError(
+            "Workflow failed before compilation completed.",
+            code="VALIDATION_ERROR",
+            category="engine",
+            details={"error_type": type(exc).__name__, "message": str(exc)},
+        )
+        _append_audit(workspace, {"stage": "workflow", "status": "failed", **error.to_dict()})
+        result_path = workspace / "run_result.json"
+        existing = from_json_file(result_path) if result_path.exists() else {}
+        result = {
+            **existing,
+            "schema_version": "run-result-v2",
+            "status": "blocked" if error.blocking else "failed",
+            "output_docx": existing.get("output_docx"),
+            "error": error.to_dict(),
+            "artifacts": {
+                **dict(existing.get("artifacts", {})),
+                "audit_log": str(workspace / "audit_log.json"),
+                "run_result": str(result_path),
+            },
+        }
+        to_json_file(result, result_path)
+        return result
 
 
 def _provider_for(
@@ -74,3 +113,16 @@ def _provider_for(
     if config.recognition_mode == "hybrid-permissive":
         return CompositeDecisionProvider(primary, fallback=RuleOnlyDecisionProvider(), permissive_fallback=True)
     return primary
+
+
+def _append_audit(workspace: Path, entry: Dict[str, Any]) -> None:
+    path = workspace / "audit_log.json"
+    payload: Dict[str, Any] = {"schema_version": "audit-log-v3", "entries": []}
+    if path.exists():
+        try:
+            payload = dict(from_json_file(path))
+        except (OSError, ValueError, TypeError):
+            pass
+    payload["schema_version"] = "audit-log-v3"
+    payload.setdefault("entries", []).append(entry)
+    to_json_file(payload, path)

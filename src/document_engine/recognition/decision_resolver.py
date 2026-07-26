@@ -44,6 +44,32 @@ def resolve_decisions(
             repairs.append(_repair(original, hard_role, None, "hard_source_fact", "Provider role conflicted with a source object fact.", confidence, 1.0))
             role, level, confidence = hard_role, None, 1.0
 
+        explicit_role = _strong_explicit_role(evidence.get(decision.source_id, []))
+        if explicit_role and role != explicit_role:
+            explicit_level = int(explicit_role.rsplit("_", 1)[-1]) if explicit_role.startswith("heading.level_") else None
+            repair_code = (
+                "heading_level_repaired"
+                if role.startswith("heading.level_") and explicit_role.startswith("heading.level_")
+                else "explicit_semantic_pattern_repaired"
+            )
+            explicit_confidence = max(
+                float(item.get("weight", 0.0))
+                for item in evidence.get(decision.source_id, [])
+                if item.get("supports_role") == explicit_role
+            )
+            repairs.append(
+                _repair(
+                    original,
+                    explicit_role,
+                    explicit_level,
+                    repair_code,
+                    "A high-confidence explicit heading or caption prefix overrode an inconsistent provider role.",
+                    confidence,
+                    explicit_confidence,
+                )
+            )
+            role, level, confidence = explicit_role, explicit_level, explicit_confidence
+
         if role.startswith("heading.level_"):
             proposed = int(level or role.rsplit("_", 1)[-1])
             repaired = proposed
@@ -126,6 +152,18 @@ def _hard_fact_role(raw_type: str, evidence: list[Dict[str, Any]]) -> str | None
     if any(item.get("hard_constraint") for item in evidence):
         return mapping.get(raw_type)
     return None
+
+
+def _strong_explicit_role(evidence: list[Dict[str, Any]]) -> str | None:
+    candidates = [
+        item
+        for item in evidence
+        if item.get("rule_id") in {"explicit_heading_pattern", "figure_caption_prefix", "table_caption_prefix"}
+        and float(item.get("weight", 0.0)) >= 0.95
+    ]
+    if not candidates:
+        return None
+    return str(max(candidates, key=lambda item: float(item.get("weight", 0.0))).get("supports_role"))
 
 
 def _repair(

@@ -53,29 +53,44 @@ class StyleBindingResolver:
         chosen: Dict[str, tuple[Any, str, float]] = {}
         for role in required:
             expected_type = "table" if role in TABLE_ROLES else "paragraph"
-            explicit = profile.style_for(role)
-            if explicit:
-                if "," in explicit or "，" in explicit:
-                    issues.append({"code": "ambiguous_style_candidate_string", "semantic_role": role, "value": explicit})
-                else:
-                    entry = catalog.resolve_unique(explicit, expected_type)
-                    if entry:
-                        chosen[role] = (entry, "explicit_profile", 1.0)
-                    else:
-                        issues.append({"code": "TEMPLATE_STYLE_MISSING", "semantic_role": role, "candidate": explicit})
-            if role in chosen:
-                continue
             anchor = _anchor_for_role(anchor_mapping, role)
             if anchor:
                 candidates = [value for value in (anchor.style_id, anchor.style_name) if value]
                 resolved = [catalog.resolve_unique(value, expected_type) for value in candidates]
                 unique = {entry.style_id: entry for entry in resolved if entry is not None}
                 if len(unique) == 1:
-                    chosen[role] = (next(iter(unique.values())), "confirmed_anchor", float(anchor.confidence))
-                elif len(unique) > 1:
-                    issues.append({"code": "style_anchor_conflict", "semantic_role": role, "candidates": list(unique)})
-            if role not in chosen and not any(issue.get("semantic_role") == role for issue in issues):
-                issues.append({"code": "TEMPLATE_STYLE_MISSING", "semantic_role": role})
+                    binding_source = "actual_content_anchor" if anchor.source in {
+                        "explicit_marker",
+                        "anchor_table",
+                        "user_hint",
+                        "ai_content",
+                        "content_semantics",
+                        "content_rule",
+                        "frequency_used",
+                    } else "style_definition_fallback"
+                    chosen[role] = (next(iter(unique.values())), binding_source, float(anchor.confidence))
+            if role in chosen:
+                continue
+            explicit = profile.style_for(role)
+            if explicit and "," not in explicit and "，" not in explicit:
+                entry = catalog.resolve_unique(explicit, expected_type)
+                if entry:
+                    chosen[role] = (entry, "explicit_profile_fallback", 1.0)
+                    continue
+            if explicit and ("," in explicit or "，" in explicit):
+                issues.append({"code": "ambiguous_style_candidate_string", "semantic_role": role, "value": explicit})
+            elif anchor:
+                issues.append(
+                    {
+                        "code": "style_anchor_unresolvable",
+                        "semantic_role": role,
+                        "source": anchor.source,
+                        "style_id": anchor.style_id,
+                        "style_name": anchor.style_name,
+                    }
+                )
+            else:
+                issues.append({"code": "TEMPLATE_STYLE_MISSING", "semantic_role": role, "candidate": explicit})
 
         dependencies = collect_style_dependencies(catalog, [entry.style_id for entry, _, _ in chosen.values()])
         for role, (entry, source, confidence) in chosen.items():

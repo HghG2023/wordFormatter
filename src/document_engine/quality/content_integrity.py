@@ -20,8 +20,6 @@ PROTECTED_COUNT_FIELDS = [
     "table_count",
     "image_relationship_count",
     "hyperlink_relationship_count",
-    "header_part_count",
-    "footer_part_count",
     "section_count",
     "field_count",
     "bookmark_count",
@@ -51,8 +49,20 @@ def compare_content_integrity(source_docx: str | Path, output_docx: str | Path) 
             )
     before_media = {item["part_name"]: item["sha256"] for item in before.get("media", [])}
     after_media = {item["part_name"]: item["sha256"] for item in after.get("media", [])}
-    if before_media != after_media:
-        issues.append({"code": "media_resources_changed", "before": before_media, "after": after_media, "blocking": True})
+    changed_source_media = {
+        part_name: {"before": digest, "after": after_media.get(part_name)}
+        for part_name, digest in before_media.items()
+        if after_media.get(part_name) != digest
+    }
+    if changed_source_media:
+        issues.append(
+            {
+                "code": "source_media_resources_changed",
+                "changed": changed_source_media,
+                "blocking": True,
+            }
+        )
+    added_template_media = sorted(set(after_media) - set(before_media))
     package_report = validate_docx_package(output_docx)
     issues.extend(package_report["issues"])
     return {
@@ -63,7 +73,13 @@ def compare_content_integrity(source_docx: str | Path, output_docx: str | Path) 
             field_name: {"before": before.get(field_name), "after": after.get(field_name), "identical": before.get(field_name) == after.get(field_name)}
             for field_name in PROTECTED_COUNT_FIELDS
         },
-        "media": {"before": before_media, "after": after_media, "identical": before_media == after_media},
+        "media": {
+            "before": before_media,
+            "after": after_media,
+            "source_media_preserved": not changed_source_media,
+            "added_template_media": added_template_media,
+            "identical": before_media == after_media,
+        },
         "package_validation": package_report,
         "issues": issues,
     }

@@ -19,8 +19,8 @@ def compute_sha256(path: str | Path) -> str:
     return digest.hexdigest()
 
 
-def contract_hash(required_semantic_ids: Iterable[str]) -> str:
-    payload = "\n".join(sorted(str(item) for item in required_semantic_ids))
+def contract_hash(required_semantic_ids: Iterable[str], detector_contract: str = "") -> str:
+    payload = "\n".join([detector_contract, *sorted(str(item) for item in required_semantic_ids)])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
 
 
@@ -30,8 +30,8 @@ class TemplateRepository:
         self.packages_dir = self.root / "packages"
         self.index_path = self.root / "index.json"
 
-    def template_uid(self, source_sha256: str, required_semantic_ids: Iterable[str]) -> str:
-        return f"tpl_{source_sha256[:8]}_contract_{contract_hash(required_semantic_ids)}"
+    def template_uid(self, source_sha256: str, required_semantic_ids: Iterable[str], detector_contract: str = "") -> str:
+        return f"tpl_{source_sha256[:8]}_contract_{contract_hash(required_semantic_ids, detector_contract)}"
 
     def package_dir(self, template_uid: str) -> Path:
         return self.packages_dir / template_uid

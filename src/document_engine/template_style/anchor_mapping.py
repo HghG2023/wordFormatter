@@ -47,6 +47,7 @@ class StyleAnchorMapping:
     anchors: Dict[str, StyleAnchor] = field(default_factory=dict)
     mapping_version: str = "1.0"
     created_at: str = ""
+    detection: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -55,6 +56,7 @@ class StyleAnchorMapping:
             "source_sha256": self.source_sha256,
             "mapping_version": self.mapping_version,
             "created_at": self.created_at,
+            "detection": self.detection,
             "required_semantic_ids": list(self.required_semantic_ids),
             "anchors": {key: value.to_dict() for key, value in self.anchors.items()},
         }
@@ -69,6 +71,7 @@ class StyleAnchorMapping:
             anchors={key: StyleAnchor.from_dict(value) for key, value in data.get("anchors", {}).items()},
             mapping_version=str(data.get("mapping_version", "1.0")),
             created_at=data.get("created_at", ""),
+            detection=dict(data.get("detection", {})),
         )
 
     def save(self, path: str | Path) -> Path:

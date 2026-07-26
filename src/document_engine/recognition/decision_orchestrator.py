@@ -32,9 +32,9 @@ def build_decision_request(
                 "order_index": raw_item.order_index,
                 "text": raw_item.text,
                 "object_kind": raw_item.raw_type,
-                "style_features": raw_item.style_features,
-                "layout_features": raw_item.layout_features,
-                "content_features": raw_item.content_features,
+                "style_features": dict(feature.get("style_features", {})),
+                "layout_features": dict(feature.get("layout_features", {})),
+                "content_features": dict(feature.get("content_features", {})),
                 "allowed_roles": allowed,
                 "heading_level_candidates": sorted(
                     {
