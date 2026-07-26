@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Dict, List
 
 from .schema import RenderTree
+from document_engine.template.style_binding_resolver import PARAGRAPH_ROLES, TABLE_ROLES
 
 
 SUPPORTED_OPERATIONS = {
@@ -29,6 +30,17 @@ def validate_render_tree(render_tree: RenderTree) -> List[Dict[str, object]]:
     for node_id, node in render_tree.nodes.items():
         if node.node_id != node_id:
             issues.append({"code": "node_id_key_mismatch", "node_id": node_id})
+        operation_names = {operation.operation for operation in node.operations}
+        if node.semantic_role in PARAGRAPH_ROLES:
+            if not node.render.get("style_binding"):
+                issues.append({"code": "style_binding_missing", "node_id": node_id, "semantic_role": node.semantic_role})
+            if "apply_paragraph_style" not in operation_names:
+                issues.append({"code": "style_apply_operation_missing", "node_id": node_id, "semantic_role": node.semantic_role})
+        elif node.semantic_role in TABLE_ROLES:
+            if not node.render.get("style_binding"):
+                issues.append({"code": "style_binding_missing", "node_id": node_id, "semantic_role": node.semantic_role})
+            if "apply_table_style" not in operation_names:
+                issues.append({"code": "style_apply_operation_missing", "node_id": node_id, "semantic_role": node.semantic_role})
         for operation in node.operations:
             if operation.operation not in SUPPORTED_OPERATIONS:
                 issues.append({"code": "render_operation_unsupported", "node_id": node_id, "operation": operation.operation})

@@ -8,6 +8,7 @@ from document_engine.contracts.decision import StructureDecisionRequest
 from document_engine.raw.extractor import extract_raw_document
 from document_engine.recognition.decision_orchestrator import build_decision_request
 from document_engine.recognition.feature_builder import build_feature_report
+from document_engine.recognition.prompt_builder import build_provider_prompt
 from document_engine.recognition.providers.callback_provider import CallbackDecisionProvider
 from document_engine.recognition.providers.composite_provider import CompositeDecisionProvider
 from document_engine.recognition.providers.file_provider import FileDecisionProvider
@@ -93,7 +94,104 @@ def test_dashscope_alias_uses_compatible_chat_json_mode(decision_request: Struct
     assert actual.provider.model == "qwen-plus"
     assert calls[0]["response_format"] == {"type": "json_object"}
     assert calls[0]["messages"][0]["role"] == "system"
+    assert "EXAMPLE JSON OUTPUT" in calls[0]["messages"][1]["content"]
+    assert '"alternatives":[]' in calls[0]["messages"][1]["content"]
     assert "store" not in calls[0]
+
+
+def test_provider_prompt_spells_out_complete_json_contract(decision_request: StructureDecisionRequest) -> None:
+    prompt = build_provider_prompt(decision_request, decision_request.blocks[:2])
+
+    assert "Return one valid JSON object only" in prompt
+    assert "all six fields" in prompt
+    for field in ["source_id", "role", "level", "confidence", "reason_codes", "alternatives"]:
+        assert field in prompt
+    assert "For every non-heading role, level must be null" in prompt
+    assert "do not copy its source IDs" in prompt
+
+
+def test_openai_compatible_retries_invalid_contract_then_succeeds(decision_request: StructureDecisionRequest) -> None:
+    expected = RuleOnlyDecisionProvider().decide(decision_request)
+    calls = []
+
+    class Completions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                payload = {"decisions": [{"source_id": expected.decisions[0].source_id, "role": expected.decisions[0].role}], "warnings": []}
+            else:
+                payload = {"decisions": [item.to_dict() for item in expected.decisions], "warnings": []}
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload, ensure_ascii=False)))])
+
+    provider = OpenAICompatibleProvider.from_config(
+        "dashscope",
+        {"batch_size": 1000, "max_retries": 1},
+        client=SimpleNamespace(chat=SimpleNamespace(completions=Completions())),
+        environ={},
+    )
+
+    actual = provider.decide(decision_request)
+
+    assert len(calls) == 2
+    assert actual.to_dict()["decisions"] == expected.to_dict()["decisions"]
+    retry_prompt = calls[1]["messages"][1]["content"]
+    assert "CORRECTION FOR THIS RETRY" in retry_prompt
+    assert "alternatives" in retry_prompt
+    assert "confidence" in retry_prompt
+    assert "level" in retry_prompt
+    assert "reason_codes" in retry_prompt
+
+
+def test_openai_compatible_retries_incomplete_batch_coverage(decision_request: StructureDecisionRequest) -> None:
+    expected = RuleOnlyDecisionProvider().decide(decision_request)
+    calls = []
+
+    class Completions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            decisions = [item.to_dict() for item in expected.decisions]
+            if len(calls) == 1:
+                decisions = decisions[:-1]
+            payload = {"decisions": decisions, "warnings": []}
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload, ensure_ascii=False)))])
+
+    provider = OpenAICompatibleProvider.from_config(
+        "dashscope",
+        {"batch_size": 1000, "max_retries": 1},
+        client=SimpleNamespace(chat=SimpleNamespace(completions=Completions())),
+        environ={},
+    )
+
+    actual = provider.decide(decision_request)
+
+    assert len(calls) == 2
+    assert actual.to_dict()["decisions"] == expected.to_dict()["decisions"]
+    assert "missing_source_ids" in calls[1]["messages"][1]["content"]
+
+
+def test_openai_compatible_rejects_empty_reasons_and_all_zero_confidence(decision_request: StructureDecisionRequest) -> None:
+    expected = RuleOnlyDecisionProvider().decide(decision_request)
+
+    class Completions:
+        def create(self, **_kwargs):
+            decisions = [item.to_dict() for item in expected.decisions]
+            for item in decisions:
+                item["confidence"] = 0.0
+                item["reason_codes"] = []
+            payload = {"decisions": decisions, "warnings": []}
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload, ensure_ascii=False)))])
+
+    provider = OpenAICompatibleProvider.from_config(
+        "dashscope",
+        {"batch_size": 1000, "max_retries": 1},
+        client=SimpleNamespace(chat=SimpleNamespace(completions=Completions())),
+        environ={},
+    )
+
+    with pytest.raises(DocumentEngineError) as caught:
+        provider.decide(decision_request)
+
+    assert caught.value.code == "AI_PROVIDER_RESPONSE_INVALID"
 
 
 def test_composite_provider_reuses_request_hash_cache(decision_request: StructureDecisionRequest) -> None:

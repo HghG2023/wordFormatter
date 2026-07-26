@@ -122,12 +122,17 @@ def _snapshot_template(bundle: Any, target: Path) -> Dict[str, Any]:
     if bundle.template_docx:
         template_docx = target / "template.docx"
         shutil.copy2(bundle.template_docx, template_docx)
+    anchor_mapping = None
+    if bundle.anchor_mapping:
+        anchor_mapping = target / "style_anchor_mapping.json"
+        to_json_file(bundle.anchor_mapping.to_dict(), anchor_mapping)
     snapshot = {
-        "schema_version": "template-snapshot-v1",
+        "schema_version": "template-snapshot-v2",
         "source_type": bundle.source_type,
         "template_uid": bundle.template_uid,
         "profile": str(profile_path.name),
         "template_docx": template_docx.name if template_docx else None,
+        "anchor_mapping": anchor_mapping.name if anchor_mapping else None,
     }
     to_json_file(snapshot, target / "template_snapshot.json")
     return snapshot

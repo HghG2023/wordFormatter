@@ -286,6 +286,12 @@ def _add_common_process_arguments(command: argparse.ArgumentParser) -> None:
     command.add_argument("--strict", action="store_true", help="Block ambiguous provider/template behavior.")
     command.add_argument("--preserve-text", action="store_true", default=True, help="Preserve visible source text (required in this delivery).")
     command.add_argument("--direct-formatting-policy", choices=["none", "safe", "aggressive"], default="safe")
+    command.add_argument(
+        "--style-conflict-policy",
+        choices=["replace-template-owned", "block"],
+        default="replace-template-owned",
+        help="Resolve template-owned style ID conflicts by stable replacement (default) or block for audit.",
+    )
     command.add_argument("--caption-binding-threshold", type=float, default=0.72)
     command.add_argument("--review-threshold", type=float, default=0.70)
     command.add_argument("--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR"], default="INFO")
@@ -315,6 +321,7 @@ def _config_from_args(args: argparse.Namespace) -> EngineConfig:
         preserve_text=bool(args.preserve_text),
         rewrite_numbering=False,
         direct_formatting_policy=args.direct_formatting_policy,
+        style_conflict_policy=args.style_conflict_policy,
         caption_binding_threshold=args.caption_binding_threshold,
         review_threshold=args.review_threshold,
     )

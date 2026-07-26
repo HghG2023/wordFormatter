@@ -1,9 +1,13 @@
 from pathlib import Path
 
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
+from docx.oxml import OxmlElement
 
 from document_engine.render_tree.builder import build_render_tree
+from document_engine.render_tree.validator import validate_render_tree
 from document_engine.renderer.style_copy import copy_template_styles_into_docx
+from document_engine.renderer.style_importer import _dependency_closure
 from document_engine.template.profile import TemplateProfile
 from document_engine.template_style.anchor_detector import AnchorDetector
 from document_engine.template_style.anchor_mapping import StyleAnchorMapping
@@ -23,6 +27,24 @@ def _sample_template(path: Path, include_caption: bool = True) -> Path:
     if include_caption:
         document.add_paragraph("[[style:caption.figure]] 图 1 系统架构", style="Caption")
         document.add_paragraph("[[style:caption.table]] 表 1 指标", style="Caption")
+    document.save(path)
+    return path
+
+
+def _complete_auto_template(path: Path) -> Path:
+    document = Document()
+    document.add_paragraph("Enterprise report", style="Title")
+    for level in range(1, 7):
+        document.add_paragraph(f"Heading level {level}", style=f"Heading {level}")
+    document.add_paragraph("This is a sufficiently long body paragraph used to identify the body style.", style="Normal")
+    figure_style = document.styles.add_style("AutoFigure", WD_STYLE_TYPE.PARAGRAPH)
+    figure = document.add_paragraph(style=figure_style)
+    figure._p.append(OxmlElement("w:drawing"))
+    document.add_paragraph("Figure 1 Architecture", style="Caption")
+    document.add_paragraph("Table 1 Metrics", style="Caption")
+    table = document.add_table(rows=1, cols=1)
+    table.style = "Table Grid"
+    table.cell(0, 0).text = "value"
     document.save(path)
     return path
 
@@ -103,6 +125,22 @@ def test_builder_reports_missing_required_anchor(tmp_path):
     assert result["validation_report"]["errors"][0]["code"] == "ANCHOR_REQUIRED_MISSING"
 
 
+def test_default_builder_detects_complete_runtime_style_contract(tmp_path):
+    template = _complete_auto_template(tmp_path / "complete.docx")
+    result = build_template_anchors(template, repository_root=tmp_path / "repo", force=True)
+
+    assert result["success"] is True
+    mapping = result["mapping"]
+    assert mapping.mapping_version == "2.0"
+    assert mapping.anchors["document_title"].style_name == "Title"
+    assert [mapping.anchors[f"heading.{level}"].style_name for level in range(1, 7)] == [f"Heading {level}" for level in range(1, 7)]
+    assert mapping.anchors["paragraph.body"].style_name == "Normal"
+    assert mapping.anchors["figure.container"].style_name == "AutoFigure"
+    assert mapping.anchors["caption.figure"].style_name == "Caption"
+    assert mapping.anchors["caption.table"].style_name == "Caption"
+    assert mapping.anchors["table.default"].style_name == "Table Grid"
+
+
 def test_render_tree_records_semantic_id_and_anchor_style(tmp_path):
     tree = DocumentTree()
     tree.nodes["document"] = DocumentNode(node_id="document", node_type="document", children=["h1"])
@@ -143,3 +181,41 @@ def test_style_copy_fallback_returns_structured_report(tmp_path):
     assert "backend" in report
     assert "missing_candidates" in report
     assert "duration_seconds" in report
+
+
+def test_render_tree_validation_rejects_style_role_without_binding():
+    tree = DocumentTree()
+    tree.nodes["document"] = DocumentNode(node_id="document", node_type="document", children=["h1"])
+    tree.nodes["h1"] = DocumentNode(
+        node_id="h1",
+        node_type="heading",
+        semantic_role="heading.level_1",
+        parent_id="document",
+        source_refs=["paragraph:0"],
+        text="Heading",
+        metadata={"level": 1},
+    )
+    render_tree = build_render_tree(tree, TemplateProfile(), style_bindings={"schema_version": "style-bindings-v1", "bindings": []})
+
+    codes = {issue["code"] for issue in validate_render_tree(render_tree)}
+    assert "style_binding_missing" in codes
+    assert "style_apply_operation_missing" in codes
+
+
+def test_style_dependency_closure_accepts_mutual_link_pairs():
+    paragraph_style = OxmlElement("w:style")
+    character_style = OxmlElement("w:style")
+    paragraph_link = OxmlElement("w:link")
+    character_link = OxmlElement("w:link")
+    paragraph_link.set("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val", "CharacterPair")
+    character_link.set("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val", "ParagraphPair")
+    paragraph_style.append(paragraph_link)
+    character_style.append(character_link)
+
+    closure, missing = _dependency_closure(
+        {"ParagraphPair": paragraph_style, "CharacterPair": character_style},
+        ["ParagraphPair"],
+    )
+
+    assert set(closure) == {"ParagraphPair", "CharacterPair"}
+    assert missing == []

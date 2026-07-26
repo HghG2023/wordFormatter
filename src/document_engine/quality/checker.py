@@ -6,6 +6,7 @@ from typing import Any, Dict, List
 from document_engine.render_tree.schema import RenderTree
 from document_engine.render_tree.validator import validate_render_tree
 from document_engine.template.profile import TemplateProfile
+from document_engine.template.style_binding_resolver import required_semantic_roles
 from document_engine.template.validator import validate_template_profile
 from document_engine.tree.schema import DocumentTree
 from document_engine.tree.validator import validate_document_tree
@@ -48,7 +49,10 @@ class QualityChecker:
         for issue in validate_render_tree(render_tree):
             add("error", str(issue.get("node_id")), None, f"RenderTree validation failed: {issue}", "Inspect render tree builder output.", True)
         fail_on_missing_style = bool(template_profile.validation_rules.get("fail_on_missing_style", False))
+        used_style_roles = set(required_semantic_roles(document_tree))
         for issue in validate_template_profile(template_profile):
+            if issue["style_key"] not in used_style_roles:
+                continue
             severity = "error" if fail_on_missing_style else issue["severity"]
             add(severity, None, None, f"Template style missing: {issue['style_key']}", "Add the style mapping to template_profile.json.", fail_on_missing_style)
 

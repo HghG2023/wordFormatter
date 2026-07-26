@@ -7,7 +7,7 @@
 ## 模块职责
 
 - `template_style.repository`：模板 SHA-256、模板 UID、仓库索引和包目录读写。
-- `template_style.scanner`：轻量扫描 `.docx`，输出段落、表格、样式、编号摘要。
+- `template_style.scanner`：轻量扫描 `.docx`，输出段落、drawing/image、表格自身样式、样式目录和编号摘要。
 - `template_style.anchor_detector`：从扫描摘要识别锚点候选，支持 marker、锚点表、hint 和规则识别。
 - `template_style.anchor_mapping`：定义 `StyleAnchor` 和 `StyleAnchorMapping`，负责 JSON 序列化。
 - `template_style.validator`：只校验 mapping，不修改 mapping。
@@ -23,7 +23,7 @@
 python -m document_engine.cli.main build-template `
   --template path\to\template.docx `
   --repository template_repository `
-  --required-semantic-ids heading.1,heading.2,heading.3,paragraph.body,caption.figure,caption.table
+  --required-semantic-ids document_title,heading.1,heading.2,heading.3,heading.4,heading.5,heading.6,paragraph.body,figure.container,caption.figure,caption.table,table.default
 ```
 
 使用模板仓库 UID 处理文档：
@@ -63,9 +63,12 @@ template_repository/
       scan_summary.json
 ```
 
+`prepare` 会把映射作为 `template-snapshot-v2` 的 `style_anchor_mapping.json` 一并复制到任务工作区，确保后续 `compile` 和离线回放不依赖外部模板仓库。模板 UID profile 使用运行时角色和唯一 `style_id`，不会生成逗号拼接候选。
+
 ## 错误边界
 
 - 缺少必需锚点时，模板构建失败。
 - 样式复制失败时，`render_report.json` 记录 backend、失败样式、候选名和 fallback 错误。
 - 渲染阶段只读取 mapping，不重新识别模板。
+- v1 快照仍可读取；若旧快照 profile 不足以覆盖实际角色，则以 `TEMPLATE_STYLE_MISSING` 阻断，并要求通过 `build-template --force` 重建。
 - JSON profile 是默认逻辑模板；需要 Word 样式事实时必须构建标准 DOCX 模板包或模板仓库 UID。

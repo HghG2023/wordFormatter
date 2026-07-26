@@ -283,9 +283,11 @@ class OpenAICompatibleProvider:
 
     def _request_batch(self, request: StructureDecisionRequest, blocks: list[dict[str, Any]]) -> dict[str, Any]:
         last_error: Exception | None = None
+        base_prompt = build_provider_prompt(request, blocks)
         for attempt in range(self.max_retries + 1):
             try:
-                output_text = self._call_api(build_provider_prompt(request, blocks))
+                correction = _retry_correction(last_error) if attempt else ""
+                output_text = self._call_api(base_prompt + correction)
                 if len(output_text.encode("utf-8")) > self.max_response_bytes:
                     raise DecisionContractError("Provider response exceeds the configured size limit.")
                 payload = json.loads(output_text)
@@ -293,10 +295,15 @@ class OpenAICompatibleProvider:
                     raise DecisionContractError("Provider response must be a JSON object.")
                 if not isinstance(payload.get("decisions"), list) or not isinstance(payload.get("warnings", []), list):
                     raise DecisionContractError("Provider response must contain decisions and warnings arrays.")
+                parsed = [StructureDecision.from_dict(item) for item in payload["decisions"]]
+                if any(not isinstance(item, Mapping) for item in payload.get("warnings", [])):
+                    raise DecisionContractError("Provider warnings must be an array of objects.")
+                _validate_batch_decisions(request, blocks, parsed)
                 return payload
             except (json.JSONDecodeError, DecisionContractError) as exc:
                 last_error = exc
-                break
+                if attempt < self.max_retries:
+                    time.sleep(min(0.25 * (2**attempt), 1.0))
             except Exception as exc:  # SDK-specific exceptions stay inside this adapter.
                 last_error = exc
                 if attempt < self.max_retries:
@@ -346,9 +353,70 @@ class OpenAICompatibleProvider:
 
 
 _SYSTEM_INSTRUCTIONS = (
-    "Return provider-neutral document structure decisions as one JSON object only. "
-    "The root object must contain decisions and warnings arrays. Never return Markdown."
+    "You are a deterministic document-structure classifier. Return one valid JSON object only. "
+    "The root object must contain decisions and warnings arrays. Every decision must explicitly include "
+    "source_id, role, level, confidence, reason_codes, and alternatives. Never return Markdown or hidden reasoning."
 )
+
+
+def _validate_batch_decisions(
+    request: StructureDecisionRequest,
+    blocks: list[dict[str, Any]],
+    decisions: list[StructureDecision],
+) -> None:
+    """Apply the full neutral response contract to one provider batch before accepting it."""
+
+    source_ids = {str(block.get("source_id", "")) for block in blocks}
+    summary = dict(request.document_summary)
+    summary["block_count"] = len(blocks)
+    batch_request = StructureDecisionRequest(
+        document_id=request.document_id,
+        document_summary=summary,
+        allowed_roles=list(request.allowed_roles),
+        blocks=[dict(block) for block in blocks],
+        context_windows=[
+            dict(item)
+            for item in request.context_windows
+            if item.get("source_id") in source_ids or item.get("center_source_id") in source_ids
+        ],
+        rule_evidence=[dict(item) for item in request.rule_evidence if item.get("source_id") in source_ids],
+        constraints=dict(request.constraints),
+    ).finalize()
+    batch_response = StructureDecisionResponse(
+        request_hash=batch_request.request_hash,
+        provider=DecisionProviderInfo("batch-validation"),
+        decisions=decisions,
+        warnings=[],
+    )
+    batch_response.validate(batch_request)
+
+
+def _retry_correction(error: Exception | None) -> str:
+    """Tell JSON-mode models exactly how the previous contract attempt failed."""
+
+    if error is None:
+        return ""
+    if isinstance(error, json.JSONDecodeError):
+        issue = "The previous output was not valid JSON."
+    elif isinstance(error, DecisionContractError):
+        details = error.details or {}
+        missing_fields = details.get("missing_fields")
+        if isinstance(missing_fields, list) and missing_fields:
+            issue = "The previous decision omitted these required fields: " + ", ".join(str(item) for item in missing_fields) + "."
+        else:
+            encoded = json.dumps(details, ensure_ascii=False, sort_keys=True)
+            issue = error.message
+            if encoded != "{}":
+                issue += f" Contract details: {encoded[:2000]}."
+    else:
+        issue = "The previous provider attempt failed before a valid response was accepted."
+    return (
+        "\nCORRECTION FOR THIS RETRY:\n"
+        + issue
+        + " Return the complete JSON object again. Every decision must explicitly contain source_id, role, level, "
+        "confidence, reason_codes, and alternatives. Use null for non-heading level, [] for no alternatives, "
+        "and [] for no warnings. Include exactly one decision for every required input source_id."
+    )
 
 
 def _chat_output_text(response: Any) -> str | None:
@@ -383,7 +451,7 @@ def _decision_schema() -> dict[str, Any]:
                         "role": {"type": "string"},
                         "level": {"type": ["integer", "null"]},
                         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-                        "reason_codes": {"type": "array", "items": {"type": "string"}},
+                        "reason_codes": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
                         "alternatives": {"type": "array", "items": {"type": "object", "additionalProperties": True}},
                     },
                     "required": ["source_id", "role", "level", "confidence", "reason_codes", "alternatives"],

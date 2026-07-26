@@ -3,6 +3,8 @@ from pathlib import Path
 import shutil
 
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
+from docx.oxml import OxmlElement
 
 from document_engine.contracts.decision import StructureDecisionRequest
 from document_engine.contracts.job_manifest import EngineConfig
@@ -14,6 +16,7 @@ from document_engine.utils.json_io import from_json_file, to_json_file
 from document_engine.workflow.compile import compile_workspace
 from document_engine.workflow.prepare import prepare_document
 from document_engine.workflow.process import process_document
+from document_engine.template_style.builder import build_template_anchors
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,6 +28,30 @@ EXPECTED_SNAPSHOT = ROOT / "tests" / "fixtures" / "snapshots" / "enterprise_pipe
 
 def _config() -> EngineConfig:
     return EngineConfig(recognition_mode="rules-only", provider_type="rule-only", strictness="strict")
+
+
+def _auto_template(path: Path) -> Path:
+    document = Document()
+    title = document.styles.add_style("AutoDocumentTitle", WD_STYLE_TYPE.PARAGRAPH)
+    body = document.styles.add_style("AutoBody", WD_STYLE_TYPE.PARAGRAPH)
+    figure = document.styles.add_style("AutoFigure", WD_STYLE_TYPE.PARAGRAPH)
+    figure_caption = document.styles.add_style("AutoFigureCaption", WD_STYLE_TYPE.PARAGRAPH)
+    table_caption = document.styles.add_style("AutoTableCaption", WD_STYLE_TYPE.PARAGRAPH)
+    table_style = document.styles.add_style("AutoTable", WD_STYLE_TYPE.TABLE)
+    heading_styles = [document.styles.add_style(f"AutoHeading{level}", WD_STYLE_TYPE.PARAGRAPH) for level in range(1, 7)]
+    document.add_paragraph("Enterprise report", style=title)
+    for level, style in enumerate(heading_styles, start=1):
+        document.add_paragraph(f"Heading level {level}", style=style)
+    document.add_paragraph("This is a sufficiently long body paragraph used to identify the enterprise body style.", style=body)
+    figure_paragraph = document.add_paragraph(style=figure)
+    figure_paragraph._p.append(OxmlElement("w:drawing"))
+    document.add_paragraph("Figure 1 Architecture", style=figure_caption)
+    document.add_paragraph("Table 1 Metrics", style=table_caption)
+    table = document.add_table(rows=1, cols=1)
+    table.style = table_style
+    table.cell(0, 0).text = "value"
+    document.save(path)
+    return path
 
 
 def test_end_to_end_enterprise_inplace_pipeline(tmp_path: Path) -> None:
@@ -65,6 +92,52 @@ def test_prepare_and_external_compile_are_replayable(tmp_path: Path) -> None:
     assert first["recognition_summary"] == second["recognition_summary"]
     assert first["failed_operation_count"] == second["failed_operation_count"] == 0
     assert from_json_file(first["artifacts"]["tree"])["nodes"] == from_json_file(second["artifacts"]["tree"])["nodes"]
+
+
+def test_template_uid_snapshot_roundtrip_applies_exact_styles(tmp_path: Path) -> None:
+    repository = tmp_path / "repository"
+    template = _auto_template(tmp_path / "auto-template.docx")
+    built = build_template_anchors(template, repository_root=repository, force=True)
+    assert built["success"] is True
+    result = process_document(
+        INPUT,
+        built["template_uid"],
+        tmp_path / "uid-run",
+        config=_config(),
+        template_type="template-uid",
+        template_repository=repository,
+    )
+
+    assert result["template_validation"] == "valid"
+    assert result["render_summary"]["style_apply_operations"] > 0
+    assert result["render_summary"]["bound_style_role_count"] == result["render_summary"]["required_style_role_count"]
+    snapshot = from_json_file(Path(result["artifacts"]["run_manifest"]).parent / "template" / "template_snapshot.json")
+    assert snapshot["schema_version"] == "template-snapshot-v2"
+    assert snapshot["anchor_mapping"] == "style_anchor_mapping.json"
+    assert (Path(result["artifacts"]["run_manifest"]).parent / "template" / snapshot["anchor_mapping"]).exists()
+    profile = from_json_file(Path(result["artifacts"]["run_manifest"]).parent / "template" / "template_profile.json")
+    assert profile["styles"]
+    assert all("," not in value for value in profile["styles"].values())
+    document = Document(result["output_docx"])
+    assert document.paragraphs[0].style.style_id == "AutoDocumentTitle"
+    assert document.tables[0].style.style_id == "AutoTable"
+
+
+def test_v1_snapshot_with_complete_profile_remains_replayable(tmp_path: Path) -> None:
+    workspace = tmp_path / "legacy-snapshot"
+    prepared = prepare_document(INPUT, TEMPLATE, workspace, config=_config(), template_type="docx-bundle")
+    snapshot_path = workspace / "template" / "template_snapshot.json"
+    snapshot = from_json_file(snapshot_path)
+    snapshot["schema_version"] = "template-snapshot-v1"
+    snapshot.pop("anchor_mapping", None)
+    to_json_file(snapshot, snapshot_path)
+    request = StructureDecisionRequest.from_dict(from_json_file(prepared["decision_request"]))
+    response = RuleOnlyDecisionProvider().decide(request)
+
+    result = compile_workspace(workspace, response=response)
+
+    assert result["template_validation"] == "valid"
+    assert result["render_summary"]["style_apply_operations"] > 0
 
 
 def test_mock_ai_provider_completes_the_real_compiler_path(tmp_path: Path) -> None:
@@ -115,6 +188,22 @@ def test_missing_exact_template_style_blocks_compilation(tmp_path: Path) -> None
         ]
     )
     assert exit_code == 4
+
+
+def test_permissive_recognition_does_not_allow_missing_template_style(tmp_path: Path) -> None:
+    broken_template = tmp_path / "broken-template-permissive"
+    shutil.copytree(TEMPLATE, broken_template)
+    profile_path = broken_template / "template_profile.json"
+    profile = json.loads(profile_path.read_text(encoding="utf-8"))
+    profile["styles"]["paragraph.normal"] = "StyleThatDoesNotExist"
+    profile_path.write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
+    config = EngineConfig(recognition_mode="rules-only", provider_type="rule-only", strictness="permissive")
+
+    result = process_document(INPUT, broken_template, tmp_path / "blocked-permissive", config=config, template_type="docx-bundle")
+
+    assert result["status"] == "blocked"
+    assert result["error"]["code"] == "TEMPLATE_STYLE_MISSING"
+    assert from_json_file(result["artifacts"]["style_bindings"])["status"] == "review_required"
 
 
 def test_second_run_preserves_content_and_semantic_role_sequence(tmp_path: Path) -> None:

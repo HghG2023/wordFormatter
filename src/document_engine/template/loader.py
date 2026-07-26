@@ -7,6 +7,7 @@ from typing import Any, Dict
 from .profile import TemplateBundle, TemplateProfile
 from .validator import validate_json_profile_data
 from document_engine.template_style.anchor_mapping import StyleAnchorMapping
+from document_engine.template_style.anchor_detector import style_key_for_semantic_id
 from document_engine.template_style.builder import DEFAULT_REQUIRED_SEMANTIC_IDS, build_template_anchors
 from document_engine.template_style.repository import TemplateRepository
 
@@ -90,8 +91,12 @@ def _load_template_uid(template_uid: str, template_repository: str | Path) -> Te
     source_docx = repository.source_docx_path(template_uid)
     profile = TemplateProfile(
         name=template_uid,
-        version="anchor-mapping-v1",
-        styles={semantic_id: ",".join(anchor.style_candidates()) for semantic_id, anchor in mapping.anchors.items()},
+        version="anchor-mapping-v2",
+        styles={
+            style_key_for_semantic_id(semantic_id): anchor.style_id or anchor.style_name
+            for semantic_id, anchor in mapping.anchors.items()
+            if anchor.style_id or anchor.style_name
+        },
     )
     return TemplateBundle(
         profile=profile,

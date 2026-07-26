@@ -17,6 +17,7 @@ class EngineConfig:
     preserve_text: bool = True
     rewrite_numbering: bool = False
     direct_formatting_policy: str = "safe"
+    style_conflict_policy: str = "replace-template-owned"
     caption_binding_threshold: float = 0.72
     review_threshold: float = 0.70
     template_uid: str = ""
@@ -31,6 +32,8 @@ class EngineConfig:
             raise ValueError(f"Unsupported strictness: {self.strictness}")
         if self.direct_formatting_policy not in {"none", "safe", "aggressive"}:
             raise ValueError(f"Unsupported direct_formatting_policy: {self.direct_formatting_policy}")
+        if self.style_conflict_policy not in {"replace-template-owned", "block"}:
+            raise ValueError(f"Unsupported style_conflict_policy: {self.style_conflict_policy}")
         if not self.preserve_text:
             raise ValueError("The first enterprise delivery requires preserve_text=true.")
         if self.rewrite_numbering:

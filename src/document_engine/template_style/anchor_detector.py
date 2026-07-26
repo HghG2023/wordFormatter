@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any, Dict, Iterable, List
 
 from .anchor_mapping import StyleAnchor
@@ -10,10 +11,10 @@ from .models import ParagraphScan, ScanSummary, TableCellParagraphScan
 MARKER_RE = re.compile(r"\[\[style:([A-Za-z0-9_.-]+)\]\]")
 
 DEFAULT_COPY_MODES = {
-    "heading.1": "apply_paragraph_style",
-    "heading.2": "apply_paragraph_style",
-    "heading.3": "apply_paragraph_style",
+    "document_title": "apply_paragraph_style",
+    **{f"heading.{level}": "apply_paragraph_style" for level in range(1, 7)},
     "paragraph.body": "apply_paragraph_style",
+    "figure.container": "apply_paragraph_style",
     "caption.figure": "apply_paragraph_style",
     "caption.table": "apply_paragraph_style",
     "table.default": "apply_table_style",
@@ -83,20 +84,39 @@ class AnchorDetector:
         for semantic_id in required:
             paragraph = _rule_pick_paragraph(scan.paragraphs, semantic_id)
             if paragraph:
-                confidence = 0.9 if semantic_id.startswith("heading.") or semantic_id.startswith("caption.") else 0.86
+                confidence = 0.9 if semantic_id == "document_title" or semantic_id.startswith("heading.") or semantic_id.startswith("caption.") else 0.86
                 anchors.append(_paragraph_anchor(semantic_id, paragraph, "rule_detected", confidence, _rule_reason(semantic_id)))
-            elif semantic_id == "table.default" and scan.tables:
-                table = scan.tables[0]
+            elif semantic_id.startswith("heading."):
+                style = _heading_style_definition(scan, semantic_id.rsplit(".", 1)[-1])
+                if style:
+                    anchors.append(
+                        StyleAnchor(
+                            semantic_id=semantic_id,
+                            anchor_type="style",
+                            style_id=style.style_id,
+                            style_name=style.name,
+                            copy_mode=DEFAULT_COPY_MODES[semantic_id],
+                            source="rule_detected",
+                            confidence=0.86,
+                            reason="模板中存在与标题级别精确匹配的段落样式定义。",
+                        )
+                    )
+            elif semantic_id == "table.default":
+                table = _dominant_styled_table(scan)
+                if table is None:
+                    continue
                 anchors.append(
                     StyleAnchor(
                         semantic_id=semantic_id,
                         anchor_type="table",
                         table_index=table.table_index,
                         text_sample=table.text_sample,
+                        style_id=table.style_id,
+                        style_name=table.style_name,
                         copy_mode=DEFAULT_COPY_MODES[semantic_id],
                         source="rule_detected",
                         confidence=0.86,
-                        reason="选择模板中第一个可用表格作为默认表格锚点。",
+                        reason="选择模板中出现次数最多的表格样式作为默认表格锚点。",
                     )
                 )
         return anchors
@@ -118,12 +138,8 @@ class AnchorDetector:
 def normalize_semantic_id(value: Any) -> str:
     text = str(value or "").strip()
     aliases = {
-        "heading.level_1": "heading.1",
-        "heading.level_2": "heading.2",
-        "heading.level_3": "heading.3",
-        "heading_1": "heading.1",
-        "heading_2": "heading.2",
-        "heading_3": "heading.3",
+        **{f"heading.level_{level}": f"heading.{level}" for level in range(1, 7)},
+        **{f"heading_{level}": f"heading.{level}" for level in range(1, 7)},
         "paragraph.normal": "paragraph.body",
         "paragraph": "paragraph.body",
         "body": "paragraph.body",
@@ -139,6 +155,18 @@ def semantic_id_for_style_key(style_key: str | None) -> str | None:
     if not style_key:
         return None
     return normalize_semantic_id(style_key)
+
+
+def style_key_for_semantic_id(semantic_id: str) -> str:
+    """Translate one canonical template anchor id into the runtime style role."""
+
+    normalized = normalize_semantic_id(semantic_id)
+    aliases = {
+        "paragraph.body": "paragraph.normal",
+        "table.default": "table.normal",
+        **{f"heading.{level}": f"heading.level_{level}" for level in range(1, 7)},
+    }
+    return aliases.get(normalized, normalized)
 
 
 def _paragraph_anchor(semantic_id: str, paragraph: ParagraphScan, source: str, confidence: float, reason: str) -> StyleAnchor:
@@ -202,11 +230,15 @@ def _paragraph_by_hint(paragraphs: List[ParagraphScan], hint: Dict[str, Any]) ->
 
 def _rule_pick_paragraph(paragraphs: List[ParagraphScan], semantic_id: str) -> ParagraphScan | None:
     candidates = [paragraph for paragraph in paragraphs if paragraph.text.strip()]
+    if semantic_id == "document_title":
+        return candidates[0] if candidates else None
     if semantic_id.startswith("heading."):
         level = semantic_id.rsplit(".", 1)[-1]
         return _best(candidates, lambda item: _heading_score(item, level))
     if semantic_id == "paragraph.body":
         return _best(candidates, _body_score)
+    if semantic_id == "figure.container":
+        return _dominant_styled_paragraph([paragraph for paragraph in paragraphs if paragraph.has_image or paragraph.has_drawing])
     if semantic_id == "caption.figure":
         return _best(candidates, lambda item: _caption_score(item, "图", "figure"))
     if semantic_id == "caption.table":
@@ -225,17 +257,66 @@ def _best(candidates: List[ParagraphScan], scorer) -> ParagraphScan | None:
 
 def _heading_score(paragraph: ParagraphScan, level: str) -> int:
     text = paragraph.text.strip()
-    style = f"{paragraph.style_name or ''} {paragraph.style_id or ''}".lower()
+    style = str(paragraph.style_name or "").strip()
+    style_level = _heading_style_level(style)
+    number_level = _numbered_heading_level(text)
+    expected_level = int(level)
+    if style_level is not None and style_level != expected_level:
+        return 0
+    if style_level is None and number_level != expected_level:
+        return 0
     score = 0
     if len(text) <= 40:
         score += 1
-    if "标题" in style or "heading" in style:
+    if style_level == expected_level:
         score += 3
-    if level in style:
         score += 2
-    if re.match(r"^(第[一二三四五六七八九十百]+[章节]|[一二三四五六七八九十]+[、.．]|[0-9]+[.．、])", text):
+    if number_level == expected_level:
         score += 2
     return score
+
+
+def _numbered_heading_level(text: str) -> int | None:
+    match = re.match(r"^\s*(\d+(?:[.．]\d+)*)[.．、]?", text)
+    if match:
+        return len(re.split(r"[.．]", match.group(1)))
+    if re.match(r"^第[一二三四五六七八九十百]+章", text) or re.match(r"^[一二三四五六七八九十]+、", text):
+        return 1
+    if re.match(r"^第[一二三四五六七八九十百]+节", text):
+        return 2
+    return None
+
+
+def _heading_style_definition(scan: ScanSummary, level: str):
+    for style in scan.styles:
+        if _heading_style_level(style.name) == int(level):
+            return style
+    return None
+
+
+def _heading_style_level(style_name: str) -> int | None:
+    match = re.search(r"(?:heading|标题)[ _.-]*([1-6])$", str(style_name or "").strip(), flags=re.IGNORECASE)
+    return int(match.group(1)) if match else None
+
+
+def _dominant_styled_paragraph(paragraphs: List[ParagraphScan]) -> ParagraphScan | None:
+    styled = [paragraph for paragraph in paragraphs if paragraph.style_id or paragraph.style_name]
+    if not styled:
+        return None
+    counts = Counter((paragraph.style_id, paragraph.style_name) for paragraph in styled)
+    best_count = max(counts.values())
+    best_keys = {key for key, count in counts.items() if count == best_count}
+    return min((paragraph for paragraph in styled if (paragraph.style_id, paragraph.style_name) in best_keys), key=lambda item: item.paragraph_index)
+
+
+def _dominant_styled_table(scan: ScanSummary):
+    styled = [table for table in scan.tables if table.style_id or table.style_name]
+    if not styled:
+        return None
+    counts = Counter((table.style_id, table.style_name) for table in styled)
+    best_count = max(counts.values())
+    best_keys = {key for key, count in counts.items() if count == best_count}
+    return min((table for table in styled if (table.style_id, table.style_name) in best_keys), key=lambda item: item.table_index)
 
 
 def _body_score(paragraph: ParagraphScan) -> int:
@@ -271,10 +352,14 @@ def _caption_score(paragraph: ParagraphScan, zh_prefix: str, en_word: str) -> in
 
 
 def _rule_reason(semantic_id: str) -> str:
+    if semantic_id == "document_title":
+        return "规则识别：选择模板首个非空段落作为文档主标题锚点。"
     if semantic_id.startswith("heading."):
         return "规则识别：文本和样式形态接近标题。"
     if semantic_id == "paragraph.body":
         return "规则识别：文本较长且样式形态接近正文。"
+    if semantic_id == "figure.container":
+        return "规则识别：选择包含图片或 drawing 的段落样式。"
     if semantic_id.startswith("caption."):
         return "规则识别：文本和样式形态接近题注。"
     return "规则识别候选。"

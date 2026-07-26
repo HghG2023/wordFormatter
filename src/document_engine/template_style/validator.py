@@ -63,6 +63,15 @@ class AnchorValidator:
         elif anchor.anchor_type == "table":
             if anchor.table_index is None or anchor.table_index < 0 or anchor.table_index >= scan.table_count:
                 issues.append(ValidationIssue("ANCHOR_TABLE_NOT_FOUND", "表格锚点不存在。", semantic_id=anchor.semantic_id))
+            if not anchor.style_id and not anchor.style_name:
+                issues.append(ValidationIssue("ANCHOR_STYLE_REF_INVALID", "表格锚点缺少可复制样式引用。", semantic_id=anchor.semantic_id))
+            elif not self._style_exists(anchor, scan):
+                issues.append(ValidationIssue("ANCHOR_STYLE_REF_INVALID", "表格锚点样式引用未在 styles.xml 中找到。", semantic_id=anchor.semantic_id))
+        elif anchor.anchor_type == "style":
+            if not anchor.style_id and not anchor.style_name:
+                issues.append(ValidationIssue("ANCHOR_STYLE_REF_INVALID", "样式定义锚点缺少样式引用。", semantic_id=anchor.semantic_id))
+            elif not self._style_exists(anchor, scan):
+                issues.append(ValidationIssue("ANCHOR_STYLE_REF_INVALID", "样式定义锚点未在 styles.xml 中找到。", semantic_id=anchor.semantic_id))
         else:
             issues.append(ValidationIssue("ANCHOR_TYPE_UNSUPPORTED", f"锚点类型不支持: {anchor.anchor_type}", semantic_id=anchor.semantic_id))
         return issues

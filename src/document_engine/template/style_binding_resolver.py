@@ -4,6 +4,7 @@ from typing import Any, Dict, Iterable
 
 from document_engine.contracts.style_binding import StyleBinding
 from document_engine.template.profile import TemplateProfile
+from document_engine.template_style.anchor_detector import semantic_id_for_style_key
 from document_engine.template_style.anchor_mapping import StyleAnchorMapping
 from document_engine.tree.schema import DocumentTree
 from document_engine.utils.errors import TemplateBindingError
@@ -99,6 +100,9 @@ class StyleBindingResolver:
             "template_uid": catalog.template_uid,
             "template_hash": catalog.template_hash,
             "bindings": [binding.to_dict() for binding in sorted(bindings, key=lambda item: item.semantic_role)],
+            "required_roles": required,
+            "required_role_count": len(required),
+            "bound_role_count": len(bindings),
             "issues": issues,
             "status": "valid" if not issues else "review_required",
         }
@@ -116,9 +120,5 @@ def binding_index(payload: Dict[str, Any]) -> Dict[str, StyleBinding]:
 def _anchor_for_role(mapping: StyleAnchorMapping | None, role: str):
     if mapping is None:
         return None
-    aliases = {
-        "paragraph.normal": "paragraph.body",
-        "table.normal": "table.default",
-        **{f"heading.level_{level}": f"heading.{level}" for level in range(1, 7)},
-    }
-    return mapping.anchors.get(role) or mapping.anchors.get(aliases.get(role, ""))
+    semantic_id = semantic_id_for_style_key(role)
+    return mapping.anchors.get(role) or mapping.anchors.get(semantic_id or "")

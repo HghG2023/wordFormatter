@@ -18,10 +18,11 @@ from document_engine.renderer.docx_inplace_compiler import DocxInPlaceCompiler
 from document_engine.template.profile import TemplateBundle, TemplateProfile
 from document_engine.template.style_binding_resolver import StyleBindingResolver
 from document_engine.template.style_catalog import StyleCatalog
+from document_engine.template_style.anchor_mapping import StyleAnchorMapping
 from document_engine.tree.builder import build_document_tree
 from document_engine.tree.serializer import save_document_tree
 from document_engine.tree.validator import validate_document_tree
-from document_engine.utils.errors import DocumentEngineError
+from document_engine.utils.errors import DocumentEngineError, TemplateBindingError
 from document_engine.utils.json_io import from_json_file, to_json_file
 
 
@@ -77,9 +78,15 @@ def compile_workspace(
             tree,
             bundle.profile,
             catalog,
-            strict=manifest.config.strictness == "strict",
+            anchor_mapping=bundle.anchor_mapping,
+            strict=False,
         )
         to_json_file(style_bindings, _artifact(root, artifacts, "style_bindings"))
+        if style_bindings.get("status") != "valid":
+            raise TemplateBindingError(
+                "Template cannot bind every required semantic role. Rebuild legacy template packages with build-template --force.",
+                details={"issues": style_bindings.get("issues", []), "template_uid": bundle.template_uid},
+            )
 
         started = time.perf_counter()
         render_tree = build_render_tree(
@@ -103,6 +110,7 @@ def compile_workspace(
             _artifact(root, artifacts, "styled_docx"),
             template_bundle=bundle,
             style_bindings=style_bindings,
+            style_conflict_policy=manifest.config.style_conflict_policy,
         )
         timings["docx_compile_ms"] = _elapsed_ms(started)
         to_json_file(render_report, _artifact(root, artifacts, "render_report"))
@@ -153,12 +161,16 @@ def _load_template_snapshot(root: Path, manifest: JobManifest) -> TemplateBundle
     template_root = snapshot_path.parent
     profile = TemplateProfile.from_dict(from_json_file(_safe_workspace_path(template_root, snapshot["profile"])))
     template_docx = _safe_workspace_path(template_root, snapshot["template_docx"]) if snapshot.get("template_docx") else None
+    anchor_mapping_path = _safe_workspace_path(template_root, snapshot["anchor_mapping"]) if snapshot.get("anchor_mapping") else None
+    anchor_mapping = StyleAnchorMapping.load(anchor_mapping_path) if anchor_mapping_path else None
     return TemplateBundle(
         profile=profile,
         template_docx=template_docx,
         source_type=str(snapshot.get("source_type", "json-profile")),
         source_path=template_root,
         template_uid=snapshot.get("template_uid"),
+        anchor_mapping=anchor_mapping,
+        anchor_mapping_path=anchor_mapping_path,
     )
 
 
@@ -211,6 +223,16 @@ def _run_result(
             "success_operations": render_report.get("success_operations", 0),
             "failed_operations": render_report.get("failed_operations", 0),
             "review_operations": render_report.get("review_operations", 0),
+            "style_apply_operations": sum(
+                1
+                for item in render_report.get("operations", [])
+                if item.get("operation") in {"apply_paragraph_style", "apply_table_style"}
+            ),
+            "required_style_role_count": int(style_bindings.get("required_role_count", 0)),
+            "bound_style_role_count": int(style_bindings.get("bound_role_count", 0)),
+            "style_imported_count": len(render_report.get("style_import", {}).get("imported_style_ids", [])),
+            "style_replaced_count": len(render_report.get("style_import", {}).get("replaced_style_ids", [])),
+            "style_reused_count": len(render_report.get("style_import", {}).get("reused_style_ids", [])),
         },
         "performance": timings,
         "artifacts": {key: str(root / value) for key, value in artifacts.items()},

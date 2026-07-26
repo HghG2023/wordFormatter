@@ -30,6 +30,8 @@ class DocxLightScanner:
                 style_name=getattr(paragraph.style, "name", None) if paragraph.style else None,
                 text_length=len(paragraph.text.strip()),
                 in_table=False,
+                has_drawing=bool(paragraph._p.xpath(".//w:drawing")),
+                has_image=bool(paragraph._p.xpath(".//w:drawing | .//w:pict")),
             )
             for index, paragraph in enumerate(document.paragraphs)
         ]
@@ -92,6 +94,8 @@ def _scan_table(index: int, table) -> TableScan:
         rows=len(cells),
         cols=cols,
         text_sample=_sample(text),
+        style_id=getattr(table.style, "style_id", None) if table.style else None,
+        style_name=getattr(table.style, "name", None) if table.style else None,
         cells=cells,
         cell_paragraphs=cell_paragraphs,
     )

@@ -12,12 +12,13 @@ from .validator import AnchorValidator
 
 
 DEFAULT_REQUIRED_SEMANTIC_IDS = [
-    "heading.1",
-    "heading.2",
-    "heading.3",
+    "document_title",
+    *[f"heading.{level}" for level in range(1, 7)],
     "paragraph.body",
+    "figure.container",
     "caption.figure",
     "caption.table",
+    "table.default",
 ]
 
 
@@ -64,6 +65,7 @@ class TemplateAnchorBuilder:
             source_sha256=source_sha256,
             required_semantic_ids=required,
             anchors=anchors,
+            mapping_version="2.0",
             created_at=datetime.now(timezone.utc).isoformat(),
         )
         validation_report = self.validator.validate(mapping, scan)

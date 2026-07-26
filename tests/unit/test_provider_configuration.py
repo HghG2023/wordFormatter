@@ -3,6 +3,7 @@ import json
 import pytest
 
 from document_engine.cli.main import _config_from_args, _load_provider_config, build_parser
+from document_engine.contracts.job_manifest import EngineConfig
 from document_engine.recognition.providers.openai_compatible_provider import OpenAICompatibleSettings
 from document_engine.utils.errors import DocumentEngineError
 
@@ -80,3 +81,12 @@ def test_provider_config_allows_key_environment_name_but_not_secret(tmp_path) ->
     invalid.write_text(json.dumps({"api_key": "secret"}), encoding="utf-8")
     with pytest.raises(ValueError, match="must not contain secrets"):
         _load_provider_config(str(invalid))
+
+
+def test_style_conflict_policy_defaults_to_stable_replacement_and_supports_block() -> None:
+    assert EngineConfig().style_conflict_policy == "replace-template-owned"
+    assert _config_from_args(_process_args()).style_conflict_policy == "replace-template-owned"
+    assert _config_from_args(_process_args("--style-conflict-policy", "block")).style_conflict_policy == "block"
+
+    with pytest.raises(ValueError, match="Unsupported style_conflict_policy"):
+        EngineConfig(style_conflict_policy="remap").validate()

@@ -13,6 +13,8 @@ class ParagraphScan:
     style_name: str | None = None
     text_length: int = 0
     in_table: bool = False
+    has_drawing: bool = False
+    has_image: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -39,6 +41,8 @@ class TableScan:
     rows: int
     cols: int
     text_sample: str
+    style_id: str | None = None
+    style_name: str | None = None
     cells: List[List[str]] = field(default_factory=list)
     cell_paragraphs: List[TableCellParagraphScan] = field(default_factory=list)
 

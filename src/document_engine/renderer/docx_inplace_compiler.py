@@ -33,6 +33,7 @@ class DocxInPlaceCompiler:
         *,
         template_bundle: TemplateBundle,
         style_bindings: Dict[str, Any],
+        style_conflict_policy: str = "replace-template-owned",
     ) -> Dict[str, Any]:
         started = time.perf_counter()
         source = Path(input_docx).resolve()
@@ -53,7 +54,12 @@ class DocxInPlaceCompiler:
             )
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
-        style_import = import_template_style_dependencies(target, template_bundle.template_docx, style_bindings)
+        style_import = import_template_style_dependencies(
+            target,
+            template_bundle.template_docx,
+            style_bindings,
+            conflict_policy=style_conflict_policy,
+        )
         if style_import["status"] == "blocked":
             return _report("blocked", target, [], style_import, {}, started)
         document = Document(str(target))

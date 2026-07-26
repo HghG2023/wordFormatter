@@ -60,13 +60,33 @@ class StructureDecision:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "StructureDecision":
+        required = {"source_id", "role", "level", "confidence", "reason_codes", "alternatives"}
+        missing = sorted(required - set(data))
+        if missing:
+            raise DecisionContractError("Decision is missing required fields.", details={"missing_fields": missing})
+        if not isinstance(data.get("source_id"), str) or not data.get("source_id"):
+            raise DecisionContractError("Decision source_id must be a non-empty string.")
+        if not isinstance(data.get("role"), str) or not data.get("role"):
+            raise DecisionContractError("Decision role must be a non-empty string.")
+        level = data.get("level")
+        if level is not None and (not isinstance(level, int) or isinstance(level, bool)):
+            raise DecisionContractError("Decision level must be an integer or null.")
+        confidence = data.get("confidence")
+        if not isinstance(confidence, (int, float)) or isinstance(confidence, bool):
+            raise DecisionContractError("Decision confidence must be numeric.")
+        reason_codes = data.get("reason_codes")
+        if not isinstance(reason_codes, list) or not reason_codes or any(not isinstance(item, str) or not item.strip() for item in reason_codes):
+            raise DecisionContractError("Decision reason_codes must contain at least one non-empty string.")
+        alternatives = data.get("alternatives")
+        if not isinstance(alternatives, list) or any(not isinstance(item, Mapping) for item in alternatives):
+            raise DecisionContractError("Decision alternatives must be an array of objects.")
         return cls(
-            source_id=str(data.get("source_id", "")),
-            role=str(data.get("role", "")),
-            level=_optional_int(data.get("level")),
-            confidence=float(data.get("confidence", 0.0)),
-            reason_codes=[str(item) for item in data.get("reason_codes", [])],
-            alternatives=[dict(item) for item in data.get("alternatives", [])],
+            source_id=data["source_id"],
+            role=data["role"],
+            level=_optional_int(level),
+            confidence=float(confidence),
+            reason_codes=[item.strip() for item in reason_codes],
+            alternatives=[dict(item) for item in alternatives],
             binding_suggestion=dict(data["binding_suggestion"]) if isinstance(data.get("binding_suggestion"), Mapping) else None,
         )
 
@@ -197,6 +217,8 @@ class StructureDecisionResponse:
             definition = get_role(decision.role)
             if not 0.0 <= decision.confidence <= 1.0:
                 raise DecisionContractError("Decision confidence must be between 0 and 1.", details={"source_id": decision.source_id})
+            if not decision.reason_codes or any(not str(item).strip() for item in decision.reason_codes):
+                raise DecisionContractError("Decision reason_codes must contain at least one non-empty string.", details={"source_id": decision.source_id})
             if decision.role.startswith("heading.level_"):
                 role_level = int(decision.role.rsplit("_", 1)[-1])
                 if decision.level is None:
@@ -216,6 +238,8 @@ class StructureDecisionResponse:
                         "Role is incompatible with source object kind.",
                         details={"source_id": decision.source_id, "role": decision.role, "object_kind": raw_type},
                     )
+        if self.decisions and all(decision.confidence == 0.0 for decision in self.decisions):
+            raise DecisionContractError("Decision response cannot contain an all-zero confidence batch.")
 
     def to_dict(self) -> Dict[str, Any]:
         return {

@@ -2,6 +2,19 @@
 .env
 .env.*
 !.env.example
+.envrc
+.direnv/
+secrets/
+.secrets/
+credentials.json
+credentials.*.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
 
 # Python cache
 __pycache__/
@@ -18,7 +31,12 @@ ENV/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.hypothesis/
+.tox/
+.nox/
 .coverage
+.coverage.*
+coverage.xml
 htmlcov/
 
 # Jupyter
@@ -33,7 +51,19 @@ dist/
 output/
 examples/output/
 template_repository/
+logs/
+tmp/
+temp/
+.cache/
 *.log
+*.pid
+*.pid.lock
+*.seed
+*.retry
+*.trace
+*.prof
+*.sqlite
+*.sqlite3
 
 # Local/editor files
 .vscode/
@@ -54,7 +84,10 @@ examples/enterprise/example_run/*
 !examples/enterprise/example_run/quality_report.json
 !examples/enterprise/example_run/style_bindings.json
 *.tmp
+*.temp
 *.bak
+*.swp
+*.swo
 
 # Project data excluded from source-only GitHub upload
 test/
