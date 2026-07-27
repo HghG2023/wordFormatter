@@ -1,0 +1,400 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict
+
+from document_engine.quality.checker import QualityChecker
+from document_engine.quality.report import write_quality_report
+from document_engine.raw.extractor import extract_raw_document
+from document_engine.raw.serializer import save_raw_document
+from document_engine.recognition.llm_fallback import AIRecognitionError
+from document_engine.recognition.recognizer import recognize_document, save_recognition
+from document_engine.renderer.word_renderer import render_word
+from document_engine.render_tree.builder import build_render_tree
+from document_engine.render_tree.serializer import save_render_tree
+from document_engine.template.loader import DEFAULT_TEMPLATE_PROFILE, load_template_bundle
+from document_engine.template_style.builder import build_template_anchors
+from document_engine.tree.builder import build_document_tree
+from document_engine.tree.serializer import save_document_tree
+from document_engine.utils.file_utils import ensure_dir, timestamped_run_dir
+from document_engine.utils.json_io import from_json_file, to_json_file
+from document_engine.contracts.job_manifest import EngineConfig
+from document_engine.input.package_inventory import inspect_docx_package
+from document_engine.template.style_catalog import build_style_catalog
+from document_engine.template.style_binding_resolver import PARAGRAPH_ROLES, TABLE_ROLES
+from document_engine.template.validator import validate_template_profile
+from document_engine.workflow.compile import compile_workspace
+from document_engine.workflow.prepare import prepare_document
+from document_engine.workflow.process import process_document
+from document_engine.recognition.providers.openai_compatible_provider import (
+    ALLOWED_PROVIDER_CONFIG_KEYS,
+    OpenAICompatibleProvider,
+    normalize_provider_type,
+)
+from document_engine.recognition.providers.rule_only import RuleOnlyDecisionProvider
+
+
+def process_one(
+    input_path: str | Path,
+    template: str | Path | None = None,
+    output: str | Path | None = None,
+    mode: str = "inplace",
+    template_type: str = "auto",
+    recognition_mode: str = "rules",
+    output_docx: bool = True,
+    output_pdf: bool = False,
+    save_intermediate: bool = True,
+    enable_review: bool = False,
+    debug: bool = False,
+    delivery: str | Path | None = None,
+    template_repository: str | Path = "template_repository",
+) -> Dict[str, Any]:
+    """Deprecated compatibility API; the CLI uses document_engine.workflow."""
+    started_at = datetime.now(timezone.utc).isoformat()
+    source = Path(input_path)
+    output_dir = timestamped_run_dir(output, source)
+    audit_log = []
+    status = "completed"
+    artifacts: Dict[str, Any] = {}
+    delivery_copies = []
+    styled_docx = output_dir / "styled.docx"
+    render_report: Dict[str, Any] = {"version": "render-report-v1", "mode": mode, "operations": []}
+    quality_report: Dict[str, Any] | None = None
+    template_bundle = None
+    recognition: Dict[str, Any] | None = None
+    ai_status_result: Dict[str, Any] = {"mode": recognition_mode, "status": "not_started"}
+
+    try:
+        template_bundle = load_template_bundle(template, template_type=template_type, project_root=Path.cwd(), template_repository=template_repository)
+        profile = template_bundle.profile
+
+        raw_document = extract_raw_document(source)
+        recognition = recognize_document(raw_document, recognition_mode=recognition_mode)
+        ai_status_result = recognition.get("ai_status", ai_status_result)
+        document_tree = build_document_tree(recognition)
+        render_tree = build_render_tree(document_tree, profile, anchor_mapping=template_bundle.anchor_mapping)
+
+        if output_docx:
+            render_mode = mode if source.suffix.lower() == ".docx" else "rebuild"
+            render_report = render_word(
+                render_tree,
+                output_docx=styled_docx,
+                mode=render_mode,
+                input_docx=source if render_mode == "inplace" else None,
+                template_bundle=template_bundle,
+            )
+            if render_report.get("failed_operations"):
+                status = "completed_with_warnings"
+
+        quality_report = QualityChecker().check(document_tree, render_tree, profile, recognition, render_report)
+        if quality_report["blocking_issue_count"]:
+            status = "completed_with_warnings"
+
+        if save_intermediate:
+            save_raw_document(raw_document, output_dir / "raw_document.json")
+            save_recognition(recognition, output_dir / "recognize.json")
+            save_document_tree(document_tree, output_dir / "tree.json")
+            save_render_tree(render_tree, output_dir / "render.json")
+            to_json_file(render_report, output_dir / "render_report.json")
+            to_json_file({"version": "audit-log-v1", "entries": audit_log + raw_document.audit_log + document_tree.audit_log + render_tree.audit_log}, output_dir / "audit_log.json")
+            write_quality_report(quality_report, output_dir / "quality_report.json", output_dir / "quality_report.html")
+
+        if output_pdf:
+            to_json_file({"status": "unsupported", "message": "PDF export backend is reserved."}, output_dir / "styled.pdf.json")
+
+        if delivery and output_docx and styled_docx.exists():
+            delivery_target = _copy_delivery(styled_docx, Path(delivery), source)
+            delivery_copies.append(str(delivery_target))
+    except AIRecognitionError as exc:
+        status = "failed"
+        ai_status_result = {"mode": recognition_mode, "status": "failed", "error": str(exc)}
+        audit_log.append({"severity": "error", "code": "ai_recognition_failed", "message": str(exc)})
+        to_json_file({"version": "audit-log-v1", "entries": audit_log}, output_dir / "audit_log.json")
+    except Exception as exc:
+        status = "failed"
+        audit_log.append({"severity": "error", "code": "pipeline_failed", "message": str(exc)})
+        to_json_file({"version": "audit-log-v1", "entries": audit_log}, output_dir / "audit_log.json")
+
+    finished_at = datetime.now(timezone.utc).isoformat()
+    artifacts = {
+        "raw_document": str(output_dir / "raw_document.json"),
+        "recognize": str(output_dir / "recognize.json"),
+        "tree": str(output_dir / "tree.json"),
+        "render": str(output_dir / "render.json"),
+        "render_report": str(output_dir / "render_report.json"),
+        "quality_report": str(output_dir / "quality_report.json"),
+        "audit_log": str(output_dir / "audit_log.json"),
+        "styled_docx": str(styled_docx) if output_docx else None,
+    }
+    result = {
+        "version": "document-engine-result-v1",
+        "status": status,
+        "input": str(source),
+        "output_dir": str(output_dir),
+        "run_dir": str(output_dir),
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "recognition_mode": recognition_mode,
+        "ai_status": ai_status_result,
+        "template_source": str(template_bundle.source_path) if template_bundle else str(template) if template else str(DEFAULT_TEMPLATE_PROFILE),
+        "template_type": template_bundle.source_type if template_bundle else template_type,
+        "template_docx": str(template_bundle.template_docx) if template_bundle and template_bundle.template_docx else None,
+        "template_uid": template_bundle.template_uid if template_bundle else None,
+        "template_repository": str(template_repository),
+        "anchor_mapping_path": str(template_bundle.anchor_mapping_path) if template_bundle and template_bundle.anchor_mapping_path else None,
+        "validation_report_path": str(template_bundle.validation_report_path) if template_bundle and template_bundle.validation_report_path else None,
+        "delivery_copies": delivery_copies,
+        "artifacts": artifacts,
+    }
+    to_json_file(result, output_dir / "run_result.json")
+    return result
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Enterprise DOCX semantic compiler")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    build_template = subparsers.add_parser("build-template", help="Build and cache template style anchors.")
+    build_template.add_argument("--template", required=True)
+    build_template.add_argument("--repository", default="template_repository")
+    build_template.add_argument(
+        "--required-semantic-ids",
+        default="",
+        help="Optional roles that must exist; omitted roles are candidates only and do not block template registration.",
+    )
+    build_template.add_argument("--force", action="store_true")
+    build_template.add_argument("--provider", choices=["rule-only", "openai", "dashscope", "openai-compatible"], default="rule-only")
+    build_template.add_argument("--provider-config", help="UTF-8 JSON containing non-secret provider settings.")
+    build_template.add_argument("--full-scan-paragraph-limit", type=int, default=400)
+    build_template.add_argument("--max-sampled-paragraphs", type=int, default=240)
+    build_template.add_argument("--max-sampled-tables", type=int, default=40)
+
+    process = subparsers.add_parser("process", help="Run prepare, semantic decision, compile, and quality gates.")
+    _add_common_process_arguments(process)
+
+    prepare = subparsers.add_parser("prepare", help="Create a replayable external decision workspace.")
+    _add_common_process_arguments(prepare)
+
+    compile_command = subparsers.add_parser("compile", help="Compile a prepared workspace with an external decision response.")
+    compile_command.add_argument("--workspace", required=True)
+    compile_command.add_argument("--decision-response", required=True)
+
+    validate_template = subparsers.add_parser("validate-template", help="Validate a template profile and concrete DOCX styles.")
+    validate_template.add_argument("--template", required=True)
+    validate_template.add_argument("--template-type", choices=["auto", "docx-template", "docx-bundle", "json-profile", "template-uid"], default="auto")
+    validate_template.add_argument("--template-repository", default="template_repository")
+    validate_template.add_argument("--input-docx", help="Required for a JSON profile to validate styles against a target DOCX.")
+
+    inspect_docx = subparsers.add_parser("inspect-docx", help="Validate and inventory a DOCX package without modifying it.")
+    inspect_docx.add_argument("--input", required=True)
+    inspect_docx.add_argument("--output")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "build-template":
+        required = _split_csv(args.required_semantic_ids)
+        normalized_provider = normalize_provider_type(args.provider)
+        decision_provider = (
+            RuleOnlyDecisionProvider()
+            if normalized_provider == "rule-only"
+            else OpenAICompatibleProvider.from_config(normalized_provider, _load_provider_config(args.provider_config))
+        )
+        result = build_template_anchors(
+            args.template,
+            repository_root=args.repository,
+            required_semantic_ids=required,
+            force=args.force,
+            decision_provider=decision_provider,
+            full_scan_paragraph_limit=args.full_scan_paragraph_limit,
+            max_sampled_paragraphs=args.max_sampled_paragraphs,
+            max_sampled_tables=args.max_sampled_tables,
+        )
+        print(
+            {
+                "success": result["success"],
+                "cached": result["cached"],
+                "template_uid": result["template_uid"],
+                "mapping_path": result["mapping_path"],
+                "validation_report_path": result["validation_report_path"],
+            }
+        )
+        return 0 if result["success"] else 1
+
+    if args.command == "inspect-docx":
+        inventory = inspect_docx_package(args.input)
+        if args.output:
+            to_json_file(inventory, args.output)
+        print(json.dumps(inventory, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "validate-template":
+        bundle = load_template_bundle(args.template, template_type=args.template_type, template_repository=args.template_repository)
+        profile_issues = validate_template_profile(bundle.profile)
+        catalog_source = bundle.template_docx or (Path(args.input_docx) if args.input_docx else None)
+        if catalog_source is None:
+            parser.error("validate-template with a JSON profile requires --input-docx")
+        catalog = build_style_catalog(catalog_source, template_uid=bundle.template_uid)
+        binding_issues = []
+        for semantic_role, candidate in sorted(bundle.profile.styles.items()):
+            if semantic_role not in PARAGRAPH_ROLES | TABLE_ROLES:
+                continue
+            expected_type = "table" if semantic_role in TABLE_ROLES else "paragraph"
+            if catalog.resolve_unique(candidate, expected_type) is None:
+                binding_issues.append(
+                    {
+                        "code": "TEMPLATE_STYLE_MISSING",
+                        "semantic_role": semantic_role,
+                        "candidate": candidate,
+                        "expected_type": expected_type,
+                    }
+                )
+        result = {
+            "valid": not profile_issues and not binding_issues,
+            "profile_issues": profile_issues,
+            "binding_issues": binding_issues,
+            "style_catalog": catalog.to_dict(),
+        }
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result["valid"] else 4
+    if args.command == "compile":
+        result = compile_workspace(args.workspace, decision_response_path=args.decision_response)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return _exit_code(result.get("status"))
+    if args.command in {"prepare", "process"}:
+        config = _config_from_args(args)
+        if args.command == "prepare":
+            try:
+                result = prepare_document(
+                    args.input,
+                    args.template,
+                    args.output,
+                    config=config,
+                    template_type=args.template_type,
+                    template_repository=args.template_repository,
+                )
+            except Exception:
+                terminal_result = Path(args.output) / "run_result.json"
+                if not terminal_result.exists():
+                    raise
+                result = from_json_file(terminal_result)
+        else:
+            provider_config = _load_provider_config(args.provider_config)
+            result = process_document(
+                args.input,
+                args.template,
+                args.output,
+                config=config,
+                template_type=args.template_type,
+                template_repository=args.template_repository,
+                provider_config=provider_config,
+                decision_response_path=args.decision_response,
+            )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return _exit_code(result.get("status"))
+    parser.print_help()
+    return 2
+
+
+def _add_common_process_arguments(command: argparse.ArgumentParser) -> None:
+    command.add_argument("--input", required=True, help="Source DOCX path.")
+    command.add_argument("--template", help="Formatted DOCX, template bundle, JSON profile, or template uid.")
+    command.add_argument("--template-type", choices=["auto", "docx-template", "docx-bundle", "json-profile", "template-uid"], default="auto")
+    command.add_argument("--template-repository", default="template_repository")
+    command.add_argument("--output", required=True, help="Workspace path for prepare, output root for process.")
+    command.add_argument("--recognition-mode", choices=["hybrid-strict", "hybrid-permissive", "rules-only", "external-file"])
+    command.add_argument(
+        "--provider",
+        choices=["rule-only", "openai", "dashscope", "openai-compatible", "external-file"],
+        help="Provider alias. Selecting an AI provider implies hybrid-permissive unless recognition mode is explicit.",
+    )
+    command.add_argument("--provider-config", help="UTF-8 JSON containing non-secret provider settings.")
+    command.add_argument("--decision-response", help="External decision response for external-file mode.")
+    command.add_argument("--strict", action="store_true", help="Block ambiguous provider/template behavior.")
+    command.add_argument("--preserve-text", action="store_true", default=True, help="Preserve visible source text (required in this delivery).")
+    command.add_argument("--direct-formatting-policy", choices=["none", "safe", "aggressive"], default="safe")
+    command.add_argument(
+        "--style-conflict-policy",
+        choices=["replace-template-owned", "block"],
+        default="replace-template-owned",
+        help="Resolve template-owned style ID conflicts by stable replacement (default) or block for audit.",
+    )
+    command.add_argument("--caption-binding-threshold", type=float, default=0.72)
+    command.add_argument("--review-threshold", type=float, default=0.70)
+    command.add_argument("--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR"], default="INFO")
+
+
+def _config_from_args(args: argparse.Namespace) -> EngineConfig:
+    provider_type = normalize_provider_type(args.provider or os.getenv("WORDFORMATTER_AI_PROVIDER", ""))
+    recognition_mode = args.recognition_mode
+    if recognition_mode is None:
+        if provider_type in {"openai", "dashscope", "openai-compatible"}:
+            recognition_mode = "hybrid-permissive"
+        elif provider_type == "external-file":
+            recognition_mode = "external-file"
+        else:
+            recognition_mode = "rules-only"
+    strictness = "strict" if args.strict or recognition_mode == "hybrid-strict" else "permissive"
+    if recognition_mode == "rules-only":
+        provider_type = "rule-only"
+    elif recognition_mode == "external-file":
+        provider_type = "external-file"
+    elif not provider_type:
+        provider_type = "openai"
+    return EngineConfig(
+        recognition_mode=recognition_mode,
+        provider_type=provider_type,
+        strictness=strictness,
+        preserve_text=bool(args.preserve_text),
+        rewrite_numbering=False,
+        direct_formatting_policy=args.direct_formatting_policy,
+        style_conflict_policy=args.style_conflict_policy,
+        caption_binding_threshold=args.caption_binding_threshold,
+        review_threshold=args.review_threshold,
+    )
+
+
+def _load_provider_config(path: str | None) -> Dict[str, Any]:
+    if not path:
+        return {}
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("Provider config must be a JSON object.")
+    forbidden = [
+        key
+        for key in payload
+        if key != "api_key_env" and any(token in key.lower() for token in ("api_key", "token", "secret", "password"))
+    ]
+    if forbidden:
+        raise ValueError(f"Provider config must not contain secrets: {forbidden}")
+    unknown = sorted(set(payload) - ALLOWED_PROVIDER_CONFIG_KEYS)
+    if unknown:
+        raise ValueError(f"Provider config contains unsupported settings: {unknown}")
+    return payload
+
+
+def _exit_code(status: str | None) -> int:
+    return {"passed": 0, "prepared": 0, "review_required": 3, "blocked": 4, "failed": 1}.get(str(status), 1)
+
+
+def _copy_delivery(styled_docx: Path, delivery: Path, source: Path) -> Path:
+    if delivery.suffix.lower() == ".docx":
+        target = delivery
+    else:
+        target = delivery / f"{source.stem}_styled.docx"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(styled_docx, target)
+    return target
+
+
+def _split_csv(value: str) -> list[str]:
+    return [item.strip() for item in str(value or "").replace("，", ",").split(",") if item.strip()]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
