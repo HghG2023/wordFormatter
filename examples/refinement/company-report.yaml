@@ -1,0 +1,78 @@
+refinement:
+  enabled: true
+  mode: apply
+  strict: true
+  fail_on_unplanned_change: true
+  native_inventory:
+    scan_headers_footers: true
+    scan_footnotes_endnotes: true
+    reject_broken_nested_fields: true
+  heading_numbering:
+    enabled: true
+    scheme: chapter_decimal
+    appendix_scheme: alpha_decimal
+    remove_manual_numbering: safe_only
+  caption:
+    enabled: true
+    upgrade_manual: true
+    figure_position: below
+    table_position: above
+    numbering: chapter
+    separator: '-'
+    unresolved_action: review
+  cross_reference:
+    enabled: true
+    replace_manual_number: true
+    hyperlink: true
+    enable_pageref: true
+    unresolved_action: review
+  toc:
+    enabled: true
+    insert_if_missing: true
+    existing_policy: update
+    levels: [1, 3]
+    hyperlinks: true
+    show_page_numbers: true
+    insertion_anchor: auto
+  section:
+    enabled: true
+    wide_table_landscape: true
+    front_matter_roman_pages: true
+    body_page_start: 1
+  table:
+    enabled: true
+    repeat_header: true
+    allow_row_break: false
+    wide_table_policy: landscape_section
+  image:
+    enabled: true
+    preserve_aspect_ratio: true
+    min_effective_dpi: 150
+    low_dpi_action: review
+  formula: {enabled: true, numbering: chapter}
+  typography:
+    enabled: true
+    auto_fix: true
+    normalization_rule_pack: zh_company_report
+    semantic_rules: review
+  front_matter: {enabled: true, metadata: {}}
+  header_footer: {enabled: true}
+  list_formatting: {enabled: true}
+  paragraph_types: {enabled: true}
+  footnote_endnote: {enabled: true}
+  appendix: {enabled: true, include_in_toc: true, page_break_before: true}
+  bibliography: {enabled: true, style: preserve}
+  field_update:
+    backend: auto
+    fallback: update_on_open
+    require_fresh_results: false
+    timeout_seconds: 120
+    export_pdf: false
+  quality:
+    fail_on_broken_reference: true
+    fail_on_duplicate_bookmark: true
+    fail_on_field_error_text: true
+    fail_on_package_damage: true
+    render_pdf: false
+    visual_regression: false
+  retain_failure_snapshot: false

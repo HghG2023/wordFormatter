@@ -1,0 +1,59 @@
+{
+  "name": "enterprise-example-2026",
+  "version": "1.0",
+  "styles": {
+    "document_title": "CorpDocumentTitle",
+    "heading.level_1": "CorpHeading1",
+    "heading.level_2": "CorpHeading2",
+    "heading.level_3": "CorpHeading3",
+    "heading.level_4": "CorpHeading4",
+    "heading.level_5": "CorpHeading5",
+    "heading.level_6": "CorpHeading6",
+    "paragraph.normal": "CorpBody",
+    "figure.container": "CorpFigureContainer",
+    "caption.figure": "CorpCaption",
+    "caption.table": "CorpCaption",
+    "caption.formula": "CorpCaption",
+    "table.normal": "CorpTable",
+    "reference.normal": "CorpBody",
+    "appendix.normal": "CorpHeading1"
+  },
+  "numbering": {
+    "heading_formats": {
+      "1": "{n}",
+      "2": "{n}",
+      "3": "{n}",
+      "4": "{n}",
+      "5": "{n}",
+      "6": "{n}"
+    },
+    "asset_formats": {
+      "figure": "图{n}",
+      "table": "表{n}",
+      "formula": "({n})"
+    },
+    "reset_assets_by_chapter": true
+  },
+  "layout": {
+    "page_break_before_heading_1": false,
+    "keep_heading_with_next": true,
+    "keep_caption_with_asset": true,
+    "fit_images_to_page_width": true,
+    "max_image_width_inches": 6.0,
+    "repeat_table_header": false,
+    "insert_toc": false
+  },
+  "toc": {
+    "enabled": false,
+    "levels": "1-6"
+  },
+  "header_footer": {
+    "enabled": false,
+    "source": "none"
+  },
+  "validation_rules": {
+    "require_toc": false,
+    "require_header_footer": false,
+    "fail_on_missing_style": true
+  }
+}

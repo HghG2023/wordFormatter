@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import re
+import zipfile
+from pathlib import Path
+from typing import Any, Dict
+
+from document_engine.refinement.contracts import RefinementPlan
+from document_engine.refinement.native_inventory import build_native_word_inventory
+
+
+_ERROR_TEXT = re.compile(r"错误！|Error!\s*(?:Reference source not found|Bookmark not defined)", re.IGNORECASE)
+
+
+def validate_fields(path: str | Path, plan: RefinementPlan, field_update_report: Dict[str, Any]) -> Dict[str, Any]:
+    inventory = build_native_word_inventory(path, source_sha256=plan.source_sha256, tree_hash=plan.tree_hash, template_hash=plan.template_hash, config_hash=plan.config_hash)
+    issues: list[Dict[str, Any]] = []
+    for field in inventory.fields:
+        if field.broken:
+            issues.append({"code": "broken_complex_field", "field_id": field.field_id, "severity": "error", "blocking": True})
+        if field.field_type in {"REF", "PAGEREF"}:
+            pieces = field.normalized_instruction.split()
+            target = pieces[1] if len(pieces) > 1 else ""
+            if target and target not in {item.name for item in inventory.bookmarks}:
+                issues.append({"code": "broken_reference_target", "field_id": field.field_id, "target": target, "severity": "error", "blocking": True})
+    duplicate_names = _duplicates(item.name for item in inventory.bookmarks)
+    duplicate_ids = _duplicates(item.bookmark_id for item in inventory.bookmarks)
+    for value in duplicate_names:
+        issues.append({"code": "duplicate_bookmark_name", "name": value, "severity": "error", "blocking": True})
+    for value in duplicate_ids:
+        issues.append({"code": "duplicate_bookmark_id", "bookmark_id": value, "severity": "error", "blocking": True})
+    with zipfile.ZipFile(path) as archive:
+        error_parts = []
+        for part_name in archive.namelist():
+            if not part_name.startswith("word/") or not part_name.endswith(".xml"):
+                continue
+            text = archive.read(part_name).decode("utf-8", errors="ignore")
+            if _ERROR_TEXT.search(text):
+                error_parts.append(part_name)
+        if error_parts:
+            issues.append({"code": "field_error_result_text", "parts": sorted(error_parts), "severity": "error", "blocking": True})
+    freshness = str(field_update_report.get("freshness", field_update_report.get("status", "skipped")))
+    require_fresh = bool(field_update_report.get("require_fresh_results", False))
+    if require_fresh and freshness != "fresh":
+        issues.append({"code": "fresh_field_results_required", "freshness": freshness, "severity": "error", "blocking": True})
+    return {
+        "schema_version": "field-validation-report-v1",
+        "source_sha256": plan.source_sha256,
+        "tree_hash": plan.tree_hash,
+        "template_hash": plan.template_hash,
+        "config_hash": plan.config_hash,
+        "status": "failed" if any(item["blocking"] for item in issues) else "passed",
+        "freshness": freshness,
+        "logical_field_count": len(inventory.fields),
+        "field_counts": _counts(item.field_type for item in inventory.fields),
+        "bookmark_count": len(inventory.bookmarks),
+        "issues": issues,
+    }
+
+
+def _duplicates(values):
+    seen, duplicates = set(), set()
+    for value in values:
+        if value in seen:
+            duplicates.add(value)
+        seen.add(value)
+    return sorted(duplicates)
+
+
+def _counts(values):
+    output = {}
+    for value in values:
+        output[value] = output.get(value, 0) + 1
+    return dict(sorted(output.items()))

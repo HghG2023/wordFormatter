@@ -1,0 +1,16 @@
+{
+  "document_title": 1,
+  "heading.level_1": 1,
+  "heading.level_2": 1,
+  "heading.level_3": 1,
+  "heading.level_4": 1,
+  "heading.level_5": 1,
+  "heading.level_6": 1,
+  "paragraph.normal": 3,
+  "figure.container": 1,
+  "caption.figure": 1,
+  "caption.table": 1,
+  "table.normal": 1,
+  "references": 1,
+  "passthrough": 1
+}

@@ -1,0 +1,54 @@
+{
+  "schema_version": "performance-baseline-v1",
+  "environment": "Windows, D:\\Anaconda\\python.exe 3.11.5; tracemalloc peak covers Python-managed allocations; measured 2026-07-24",
+  "records": [
+    {
+      "case": "enterprise-medium-with-heading-image-table",
+      "paragraph_count": 14,
+      "status": "review_required",
+      "total_ms": 796.812,
+      "extract_ms": 62.464,
+      "feature_ms": 2.305,
+      "rules_ms": 7.375,
+      "resolver_ms": 7.208,
+      "tree_ms": 1.023,
+      "render_tree_ms": 1.92,
+      "docx_compile_ms": 381.801,
+      "peak_python_memory_mib": 4.361,
+      "failed_operations": 0,
+      "content_integrity": "passed"
+    },
+    {
+      "case": "synthetic-1000-paragraph",
+      "paragraph_count": 1000,
+      "status": "review_required",
+      "total_ms": 19143.083,
+      "extract_ms": 3520.652,
+      "feature_ms": 38.494,
+      "rules_ms": 240.194,
+      "resolver_ms": 473.54,
+      "tree_ms": 75.483,
+      "render_tree_ms": 83.75,
+      "docx_compile_ms": 8844.919,
+      "peak_python_memory_mib": 55.449,
+      "failed_operations": 0,
+      "content_integrity": "passed"
+    },
+    {
+      "case": "synthetic-5000-paragraph",
+      "paragraph_count": 5000,
+      "status": "review_required",
+      "total_ms": 95642.742,
+      "extract_ms": 16982.442,
+      "feature_ms": 171.84,
+      "rules_ms": 1362.536,
+      "resolver_ms": 2645.127,
+      "tree_ms": 314.186,
+      "render_tree_ms": 506.444,
+      "docx_compile_ms": 44276.202,
+      "peak_python_memory_mib": 275.595,
+      "failed_operations": 0,
+      "content_integrity": "passed"
+    }
+  ]
+}

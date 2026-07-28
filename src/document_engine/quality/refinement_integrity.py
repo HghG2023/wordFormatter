@@ -1,0 +1,332 @@
+from __future__ import annotations
+
+import hashlib
+import re
+import zipfile
+from pathlib import Path
+from typing import Any, Dict
+
+from lxml import etree
+
+from document_engine.input.package_inventory import inspect_docx_package
+from document_engine.refinement.contracts import RefinementPlan, TextSpan, aggregate_expected_effects
+from document_engine.refinement.native_inventory import build_native_word_inventory
+from document_engine.quality.content_integrity import validate_docx_package
+
+
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+W = f"{{{W_NS}}}"
+
+
+def compare_refinement_integrity(source_docx: str | Path, output_docx: str | Path, plan: RefinementPlan) -> Dict[str, Any]:
+    """Enforce a declared change budget while protecting business text and media."""
+
+    before_package = inspect_docx_package(source_docx)
+    after_package = inspect_docx_package(output_docx)
+    before_inventory = build_native_word_inventory(source_docx)
+    after_inventory = build_native_word_inventory(output_docx)
+    expected = aggregate_expected_effects(plan.intents)
+    issues: list[Dict[str, Any]] = []
+    # Engine-owned infrastructure is outside business block identity on both
+    # sides, including when the source is a previous refinement output.
+    before_blocks = _body_blocks(source_docx, exclude_generated=True)
+    after_blocks = _body_blocks(output_docx, exclude_generated=True)
+    expected_blocks = _expected_blocks(before_blocks, plan)
+    if [item[0] for item in expected_blocks] != [item[0] for item in after_blocks]:
+        issues.append({
+            "code": "business_block_structure_changed",
+            "before_kinds": [item[0] for item in expected_blocks],
+            "after_kinds": [item[0] for item in after_blocks],
+            "blocking": True,
+        })
+    expected_texts = [item[1] for item in expected_blocks]
+    actual_texts = [item[1] for item in after_blocks]
+    if expected_texts != actual_texts:
+        mismatches = [index for index, pair in enumerate(zip(expected_texts, actual_texts)) if pair[0] != pair[1]]
+        mismatches.extend(range(min(len(expected_texts), len(actual_texts)), max(len(expected_texts), len(actual_texts))))
+        issues.append({
+            "code": "semantic_business_text_changed_outside_plan",
+            "mismatch_block_indexes": sorted(set(mismatches))[:50],
+            "before_hash": _hash(expected_texts),
+            "after_hash": _hash(actual_texts),
+            "blocking": True,
+        })
+    before_tables = _expected_table_hashes(source_docx, plan)
+    after_tables = _table_hashes(output_docx)
+    if before_tables != after_tables:
+        issues.append({"code": "table_business_text_changed", "before_hash": _hash(before_tables), "after_hash": _hash(after_tables), "blocking": True})
+    before_media = {item["part_name"]: item["sha256"] for item in before_package.get("media", [])}
+    after_media = {item["part_name"]: item["sha256"] for item in after_package.get("media", [])}
+    if expected.media_invariant and before_media != after_media:
+        issues.append({"code": "media_invariant_violated", "blocking": True})
+    count_report = _count_budget(before_inventory, after_inventory, before_package, after_package, expected)
+    issues.extend(count_report["issues"])
+    package_report = validate_docx_package(output_docx)
+    issues.extend(package_report["issues"])
+    return {
+        "schema_version": "structural-integrity-report-v1",
+        "status": "failed" if any(item.get("blocking", True) for item in issues) else "passed",
+        "source_sha256": plan.source_sha256,
+        "tree_hash": plan.tree_hash,
+        "template_hash": plan.template_hash,
+        "config_hash": plan.config_hash,
+        "visible_text_hash": {
+            "before": _hash([item[2] for item in before_blocks]),
+            "after": _hash([item[2] for item in after_blocks]),
+            "diagnostic_only": True,
+        },
+        "literal_text_hash": {"before": _hash([item[1] for item in before_blocks]), "after": _hash(actual_texts)},
+        "semantic_business_text_hash": {"expected": _hash(expected_texts), "after": _hash(actual_texts)},
+        "table_cell_business_text_hash": {"before": _hash(before_tables), "after": _hash(after_tables)},
+        "expected_effects": expected.to_dict(),
+        "actual_effects": count_report["actual_effects"],
+        "media": {"source_preserved": before_media == after_media, "before": before_media, "after": after_media},
+        "package_validation": package_report,
+        "issues": issues,
+    }
+
+
+def canonical_package_fingerprint(path: str | Path) -> str:
+    """Hash business-relevant parts while ignoring volatile core/app/rsid data."""
+
+    digest = hashlib.sha256()
+    ignored = {"docProps/core.xml", "docProps/app.xml"}
+    with zipfile.ZipFile(path) as archive:
+        for name in sorted(set(archive.namelist()) - ignored):
+            payload = archive.read(name)
+            if name.endswith(".xml"):
+                try:
+                    root = etree.fromstring(payload)
+                    for element in root.iter():
+                        for key in list(element.attrib):
+                            if etree.QName(key).localname.startswith("rsid"):
+                                element.attrib.pop(key, None)
+                    payload = etree.tostring(root, method="c14n")
+                except etree.XMLSyntaxError:
+                    pass
+            digest.update(name.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(payload)
+            digest.update(b"\0")
+    return f"sha256:{digest.hexdigest()}"
+
+
+def _body_blocks(path: str | Path, *, exclude_generated: bool = False) -> list[tuple[str, str, str]]:
+    with zipfile.ZipFile(path) as archive:
+        root = etree.fromstring(archive.read("word/document.xml"))
+    body = root.find(f"{W}body")
+    output: list[tuple[str, str, str]] = []
+    if body is None:
+        return output
+    for child in body:
+        local = etree.QName(child).localname
+        if local not in {"p", "tbl"}:
+            continue
+        # Exclude only infrastructure created by this engine.  A user-owned
+        # native TOC is business structure and must remain in the comparison.
+        if exclude_generated and local == "p" and _attr(child, "rsidR") in {"F0F0F0F0", "F0F0F0F1", "F0F0F0F2"}:
+            continue
+        logical = _logical_text(child)
+        visible = _plain_visible(child)
+        output.append((local, logical, visible))
+    return output
+
+
+def _expected_blocks(blocks: list[tuple[str, str, str]], plan: RefinementPlan) -> list[tuple[str, str, str]]:
+    output = [list(item) for item in blocks]
+    by_source: dict[str, list] = {}
+    for intent in plan.intents:
+        if intent.source_ids and intent.text_span is not None:
+            by_source.setdefault(intent.source_ids[0], []).append(intent)
+    for source_id, intents in by_source.items():
+        match = re.fullmatch(r"src_(\d{6})", source_id)
+        if not match:
+            continue
+        block_index = int(match.group(1)) - 1
+        if not 0 <= block_index < len(output) or output[block_index][0] != "p":
+            continue
+        # Source logical text is equivalent to visible text for ordinary
+        # manual content. Apply descending spans to avoid offset drift.
+        value = output[block_index][2]
+        for intent in sorted(intents, key=lambda item: item.text_span.start, reverse=True):
+            span = intent.text_span
+            if intent.action.startswith("field.create_"):
+                field_type = str(intent.value.get("instruction", "FIELD")).split(" ", 1)[0].upper()
+                replacement = f"⟦FIELD:{field_type}⟧"
+            elif intent.action in {"text.replace_span", "cleanup.replace_text_span_exact", "replace_text_span_exact"}:
+                replacement = str(intent.value.get("text", ""))
+            else:
+                continue
+            value = value[:span.start] + replacement + value[span.end:]
+        output[block_index][1] = value
+    deletion_indexes = []
+    for intent in plan.intents:
+        if intent.action not in {"cleanup.delete_safe_empty_paragraph", "delete_safe_empty_paragraph"} or not intent.source_ids:
+            continue
+        match = re.fullmatch(r"src_(\d{6})", intent.source_ids[0])
+        if match:
+            deletion_indexes.append(int(match.group(1)) - 1)
+    for block_index in sorted(set(deletion_indexes), reverse=True):
+        if 0 <= block_index < len(output) and output[block_index][0] == "p":
+            output.pop(block_index)
+    return [tuple(item) for item in output]
+
+
+def _logical_text(element: Any) -> str:
+    tokens: list[str] = []
+    stack: list[dict[str, Any]] = []
+    for node in element.iter():
+        local = etree.QName(node).localname
+        if local == "fldSimple":
+            instruction = _attr(node, "instr") or "FIELD"
+            tokens.append(f"⟦FIELD:{instruction.split(' ', 1)[0].upper()}⟧")
+            continue
+        if local == "fldChar":
+            kind = (_attr(node, "fldCharType") or "").lower()
+            if kind == "begin":
+                stack.append({"instruction": "", "separate": False, "emitted": False})
+            elif kind == "separate" and stack:
+                stack[-1]["separate"] = True
+                field_type = stack[-1]["instruction"].strip().split(" ", 1)[0].upper() or "FIELD"
+                tokens.append(f"⟦FIELD:{field_type}⟧")
+                stack[-1]["emitted"] = True
+            elif kind == "end" and stack:
+                frame = stack.pop()
+                if not frame["emitted"]:
+                    field_type = frame["instruction"].strip().split(" ", 1)[0].upper() or "FIELD"
+                    tokens.append(f"⟦FIELD:{field_type}⟧")
+            continue
+        if local == "instrText" and stack:
+            stack[-1]["instruction"] += node.text or ""
+            continue
+        if local == "t":
+            if stack and stack[-1]["separate"]:
+                continue
+            if any(ancestor is not element and etree.QName(ancestor).localname == "fldSimple" for ancestor in node.iterancestors()):
+                continue
+            tokens.append(node.text or "")
+        elif local == "tab":
+            tokens.append("\t")
+        elif local in {"br", "cr"}:
+            tokens.append("\n")
+    return "".join(tokens)
+
+
+def _plain_visible(element: Any) -> str:
+    return "".join((node.text or "") if etree.QName(node).localname == "t" else "\t" if etree.QName(node).localname == "tab" else "\n" if etree.QName(node).localname in {"br", "cr"} else "" for node in element.iter())
+
+
+def _table_hashes(path: str | Path) -> list[str]:
+    from docx import Document
+
+    data, _ = _table_data(Document(str(path)))
+    return [_hash(table) for table in data]
+
+
+def _expected_table_hashes(path: str | Path, plan: RefinementPlan) -> list[str]:
+    from docx import Document
+
+    document = Document(str(path))
+    data, addresses = _table_data(document)
+    for intent in sorted(
+        (item for item in plan.intents if item.action in {"cleanup.replace_text_span_exact", "replace_text_span_exact"}),
+        key=lambda item: item.text_span.start if item.text_span else -1,
+        reverse=True,
+    ):
+        if not intent.source_ids or intent.text_span is None:
+            continue
+        address = intent.preconditions.get("table_address") or (intent.value or {}).get("table_address")
+        if not isinstance(address, dict):
+            continue
+        key = (
+            intent.source_ids[0], int(address["row"]), int(address["column"]),
+            int(address.get("paragraph", 0)),
+        )
+        target = addresses.get(key)
+        if target is None:
+            continue
+        table_index, cell_index, paragraph_index = target
+        value = data[table_index][cell_index][paragraph_index]
+        span = intent.text_span
+        expected = str((intent.value or {}).get("expected_text", ""))
+        if expected and value[span.start:span.end] != expected:
+            continue
+        replacement = str((intent.value or {}).get("text", ""))
+        data[table_index][cell_index][paragraph_index] = value[:span.start] + replacement + value[span.end:]
+    return [_hash(table) for table in data]
+
+
+def _table_data(document: Any) -> tuple[list[list[list[str]]], dict[tuple[str, int, int, int], tuple[int, int, int]]]:
+    from document_engine.input.docx_block_stream import iter_docx_blocks
+
+    data: list[list[list[str]]] = []
+    addresses: dict[tuple[str, int, int, int], tuple[int, int, int]] = {}
+    for block in iter_docx_blocks(document):
+        if block.table is None:
+            continue
+        table_index = len(data)
+        cells: list[list[str]] = []
+        cell_indexes: dict[Any, int] = {}
+        for row_index, row in enumerate(block.table.rows):
+            for column_index, cell in enumerate(row.cells):
+                if cell._tc not in cell_indexes:
+                    cell_indexes[cell._tc] = len(cells)
+                    cells.append([_plain_visible(paragraph._p) for paragraph in cell.paragraphs])
+                cell_index = cell_indexes[cell._tc]
+                for paragraph_index, _ in enumerate(cell.paragraphs):
+                    addresses[(block.source_ref.source_id, row_index, column_index, paragraph_index)] = (table_index, cell_index, paragraph_index)
+        data.append(cells)
+    return data, addresses
+
+
+def _count_budget(before_inventory, after_inventory, before_package, after_package, expected) -> Dict[str, Any]:
+    before_fields = _field_counts(before_inventory)
+    after_fields = _field_counts(after_inventory)
+    actual_fields = {key: after_fields.get(key, 0) - before_fields.get(key, 0) for key in sorted(set(before_fields) | set(after_fields)) if after_fields.get(key, 0) != before_fields.get(key, 0)}
+    actual = {
+        "field_delta": actual_fields,
+        "bookmark_delta": len(after_inventory.bookmarks) - len(before_inventory.bookmarks),
+        "paragraph_delta": int(after_package.get("paragraph_count", 0)) - int(before_package.get("paragraph_count", 0)),
+        "table_delta": int(after_package.get("table_count", 0)) - int(before_package.get("table_count", 0)),
+        "section_delta": int(after_package.get("section_count", 0)) - int(before_package.get("section_count", 0)),
+        "relationship_delta": (int(after_package.get("image_relationship_count", 0)) + int(after_package.get("hyperlink_relationship_count", 0))) - (int(before_package.get("image_relationship_count", 0)) + int(before_package.get("hyperlink_relationship_count", 0))),
+    }
+    expected_dict = expected.to_dict()
+    issues = []
+    for key in ("bookmark_delta", "paragraph_delta", "table_delta", "section_delta", "relationship_delta"):
+        if abs(actual[key]) > abs(int(expected_dict.get(key, 0))):
+            issues.append({"code": "unplanned_structural_delta", "effect": key, "expected_budget": expected_dict.get(key, 0), "actual": actual[key], "blocking": True})
+    for field_type, delta in actual_fields.items():
+        if abs(delta) > abs(int(expected.field_delta.get(field_type, 0))):
+            issues.append({"code": "unplanned_field_delta", "field_type": field_type, "expected_budget": expected.field_delta.get(field_type, 0), "actual": delta, "blocking": True})
+    return {"actual_effects": actual, "issues": issues}
+
+
+def _field_counts(inventory) -> dict[str, int]:
+    output: dict[str, int] = {}
+    for item in inventory.fields:
+        output[item.field_type] = output.get(item.field_type, 0) + 1
+    return output
+
+
+def _field_type_in(element: Any, field_type: str) -> bool:
+    instructions = [(_attr(node, "instr") or "") for node in element.iter() if etree.QName(node).localname == "fldSimple"]
+    instructions.extend(node.text or "" for node in element.iter() if etree.QName(node).localname == "instrText")
+    return any(value.strip().upper().startswith(field_type.upper()) for value in instructions)
+
+
+def _has_local(element: Any, name: str) -> bool:
+    return any(etree.QName(node).localname == name for node in element.iter())
+
+
+def _attr(element: Any, name: str) -> str | None:
+    for key, value in element.attrib.items():
+        if etree.QName(key).localname == name:
+            return str(value)
+    return None
+
+
+def _hash(value: Any) -> str:
+    import json
+
+    return f"sha256:{hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()}"
