@@ -121,7 +121,7 @@ class MicroTypographyService:
                 "config_hash": analysis.config_hash,
                 "plan_hash": canonical_hash(plan.to_dict()),
                 "operation_count": len(results),
-                "changed_operation_count": sum(1 for item in results if item.get("actual_value", {}).get("status") == "written"),
+                "changed_operation_count": sum(1 for item in results if dict(item.get("actual_value") or {}).get("status") == "written"),
                 "results": results,
                 "plan_validation": plan_validation,
                 "duration_ms": round((time.perf_counter() - started) * 1000, 3),

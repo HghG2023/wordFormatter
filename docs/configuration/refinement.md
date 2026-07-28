@@ -33,3 +33,16 @@ python -m document_engine.cli.main process `
 ```
 
 For a headless environment, set `field_update.backend: update_on_open` and `require_fresh_results: false`. For a controlled Windows delivery runner, use `word_com` and require fresh results.
+
+## Unified table preset
+
+`examples/refinement/table-unified.yaml` is the opt-in document-wide table preset. It applies to every table without rebuilding table structure or column widths. The preset provides:
+
+- automatic one- or two-level header detection, bold headers, and repeating header rows;
+- SimSun (`宋体`) for East Asian text, Times New Roman for Western text, and 10.5 pt (`五号`) sizing;
+- zero left, right, first-line, and hanging indentation in every cell paragraph;
+- horizontal and vertical centering, single line spacing, zero paragraph spacing, consistent cell margins, and wrapping;
+- exact-manifest cleanup of cell-edge spaces, redundant interior spaces, tabs, manual line breaks, and redundant empty cell paragraphs;
+- a keep-row-together pagination policy by default, with optional `auto` and `allow` modes for unusually tall data rows.
+
+Set `table_defaults.header_rows` to a positive integer when automatic detection is not appropriate. `style_name` may be omitted to preserve each table's current Word table style. The table preset is disabled in engine defaults and must be enabled explicitly because it intentionally overrides direct table-cell formatting across the document.

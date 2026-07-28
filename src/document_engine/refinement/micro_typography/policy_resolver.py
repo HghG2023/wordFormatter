@@ -26,6 +26,17 @@ class TextPolicyResolver:
             tokens = {str(value) for value in profile.get("token_types", [])}
             if (scripts and span.script in scripts) or (tokens and span.token_type in tokens):
                 layers.append((f"language_profile:{name}", profile))
+        table_defaults = self.config.get("table_defaults", {})
+        if (
+            isinstance(table_defaults, Mapping)
+            and bool(table_defaults.get("enabled", False))
+            and context.container_type == "table_cell"
+        ):
+            layers.append(("table_defaults:base", table_defaults))
+            section = "header" if context.semantic_role == "table.header" else "body"
+            section_profile = table_defaults.get(section, {})
+            if isinstance(section_profile, Mapping):
+                layers.append((f"table_defaults:{section}", section_profile))
         for name, profile in sorted(dict(self.config.get("location_profiles", {})).items()):
             if _location_matches(profile, context):
                 layers.append((f"location_profile:{name}", profile))

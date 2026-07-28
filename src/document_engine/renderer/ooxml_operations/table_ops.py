@@ -7,6 +7,7 @@ from docx.oxml.ns import qn
 from lxml import etree
 
 from document_engine.renderer.source_locator import SourceLocator
+from document_engine.refinement.micro_typography.table_profile import header_row_count
 
 from .base import execute_safely, first_source_ref
 
@@ -28,6 +29,55 @@ class TableOperationHandler:
             rows = _allow_row_break(table, bool(value.get("allow_row_break", False)))
             actual = {"status": "written", "grid_widths_twips": widths, "header_rows": header_rows, "rows_updated": rows}
             return actual, {"table_delta": 0, "layout_changed": True}, [{"kind": "table", **actual}]
+
+        return execute_safely(operation, run)
+
+
+class TableProfileOperationHandler:
+    capabilities = frozenset({
+        "micro_typography.table_profile", "table.cell_alignment",
+        "table.paragraph_normalization", "table.header_repeat",
+    })
+    composable = True
+
+    def execute(self, operation: Dict[str, Any], locator_or_indexes: Any):
+        def run():
+            if not isinstance(locator_or_indexes, SourceLocator):
+                raise ValueError("Table profile operations require SourceLocator")
+            table = locator_or_indexes.resolve(first_source_ref(operation), expected_kind="table", verify_fingerprint=False)
+            value = dict(operation.get("value") or {})
+            profile = dict(value.get("profile") or {})
+            if not profile.get("enabled", False):
+                return {"status": "reused", "reason": "profile_disabled"}, {}, []
+            changed = _apply_style_name(table, profile.get("style_name"))
+            headers = header_row_count(table, profile)
+            changed += _set_repeating_header_rows(table, headers if profile.get("repeat_header", True) else 0)
+            changed += _apply_row_break_policy(table, profile, headers)
+            cell_count = 0
+            paragraph_count = 0
+            seen_cells: set[Any] = set()
+            for row_index, row in enumerate(table.rows):
+                for cell in row.cells:
+                    if cell._tc in seen_cells:
+                        continue
+                    seen_cells.add(cell._tc)
+                    cell_count += 1
+                    changed += _apply_cell_profile(cell, profile)
+                    for paragraph in cell.paragraphs:
+                        paragraph_count += 1
+                        changed += _apply_cell_paragraph_profile(paragraph, profile)
+                        for text_run in (node for node in paragraph._p.iter() if etree.QName(node).localname == "r"):
+                            changed += _apply_plain_text_run_profile(text_run, profile, row_index < headers)
+            actual = {
+                "status": "written" if changed else "reused",
+                "changed_property_count": changed,
+                "header_rows": headers,
+                "cell_count": cell_count,
+                "paragraph_count": paragraph_count,
+                "style_name": table.style.name if table.style is not None else None,
+                "row_break_policy": profile.get("row_break_policy", "preserve"),
+            }
+            return actual, {"table_delta": 0, "layout_changed": bool(changed)}, [{"kind": "table_profile", **actual}]
 
         return execute_safely(operation, run)
 
@@ -95,3 +145,190 @@ def _allow_row_break(table: Any, allowed: bool) -> int:
         if not allowed:
             tr_pr.append(OxmlElement("w:cantSplit"))
     return len(table.rows)
+
+
+def _apply_style_name(table: Any, style_name: Any) -> int:
+    if not style_name:
+        return 0
+    requested = str(style_name)
+    current = table.style.name if table.style is not None else ""
+    if current == requested:
+        return 0
+    styles = getattr(getattr(table.part, "document", None), "styles", None)
+    matches = [style for style in styles or [] if getattr(style, "name", None) == requested and getattr(style, "type", None) == 3]
+    if len(matches) != 1:
+        raise ValueError(f"Configured table style is not uniquely available: {requested}")
+    table.style = matches[0]
+    return 1
+
+
+def _set_repeating_header_rows(table: Any, count: int) -> int:
+    changed = 0
+    for index, row in enumerate(table.rows):
+        tr_pr = row._tr.get_or_add_trPr()
+        existing = [child for child in tr_pr if etree.QName(child).localname == "tblHeader"]
+        enabled = index < count
+        if enabled and not existing:
+            tr_pr.append(OxmlElement("w:tblHeader"))
+            changed += 1
+        elif not enabled and existing:
+            for child in existing:
+                tr_pr.remove(child)
+                changed += 1
+    return changed
+
+
+def _apply_row_break_policy(table: Any, profile: dict[str, Any], header_rows: int) -> int:
+    policy = str(profile.get("row_break_policy", "preserve"))
+    if policy == "preserve":
+        return 0
+    threshold = max(1, int(profile.get("long_row_character_threshold", 320)))
+    changed = 0
+    for index, row in enumerate(table.rows):
+        if index < header_rows:
+            allowed = False
+        elif policy == "allow":
+            allowed = True
+        elif policy == "avoid":
+            allowed = False
+        else:
+            allowed = sum(len(cell.text) for cell in _unique_row_cells(row)) >= threshold
+        tr_pr = row._tr.get_or_add_trPr()
+        existing = [child for child in tr_pr if etree.QName(child).localname == "cantSplit"]
+        if allowed and existing:
+            for child in existing:
+                tr_pr.remove(child)
+                changed += 1
+        elif not allowed and not existing:
+            tr_pr.append(OxmlElement("w:cantSplit"))
+            changed += 1
+    return changed
+
+
+def _apply_cell_profile(cell: Any, profile: dict[str, Any]) -> int:
+    tc_pr = cell._tc.get_or_add_tcPr()
+    changed = _set_child_value(tc_pr, "vAlign", "val", profile.get("vertical_alignment", "center"))
+    for child in list(tc_pr):
+        if etree.QName(child).localname == "noWrap":
+            tc_pr.remove(child)
+            changed += 1
+    margins = dict(profile.get("cell_margins_twips") or {})
+    if margins:
+        tc_mar = _child(tc_pr, "tcMar")
+        for side in ("top", "bottom", "left", "right"):
+            if side not in margins:
+                continue
+            margin = _child(tc_mar, side)
+            changed += _set_attr(margin, "w", max(0, int(margins[side])))
+            changed += _set_attr(margin, "type", "dxa")
+    return changed
+
+
+def _apply_cell_paragraph_profile(paragraph: Any, profile: dict[str, Any]) -> int:
+    p_pr = paragraph._p.get_or_add_pPr()
+    changed = _set_child_value(p_pr, "jc", "val", profile.get("horizontal_alignment", "center"))
+    indentation = dict(profile.get("indentation_pt") or {})
+    ind = _child(p_pr, "ind")
+    changed += _set_attr(ind, "left", _points_to_twips(indentation.get("left", 0)))
+    changed += _set_attr(ind, "right", _points_to_twips(indentation.get("right", 0)))
+    changed += _set_attr(ind, "firstLine", _points_to_twips(indentation.get("first_line", 0)))
+    changed += _remove_attr(ind, "hanging")
+    spacing_values = dict(profile.get("paragraph_spacing_pt") or {})
+    spacing = _child(p_pr, "spacing")
+    changed += _set_attr(spacing, "before", _points_to_twips(spacing_values.get("before", 0)))
+    changed += _set_attr(spacing, "after", _points_to_twips(spacing_values.get("after", 0)))
+    changed += _set_attr(spacing, "line", round(float(profile.get("line_spacing", 1.0)) * 240))
+    changed += _set_attr(spacing, "lineRule", "auto")
+    changed += _set_child_value(p_pr, "snapToGrid", "val", "0")
+    if profile.get("clear_tab_stops", True):
+        for child in list(p_pr):
+            if etree.QName(child).localname == "tabs":
+                p_pr.remove(child)
+                changed += 1
+    return changed
+
+
+def _apply_plain_text_run_profile(run: Any, profile: dict[str, Any], header: bool) -> int:
+    element = run._r if hasattr(run, "_r") else run
+    if not any(etree.QName(node).localname == "t" and (node.text or "") for node in element.iter()):
+        return 0
+    r_pr = next((child for child in element if etree.QName(child).localname == "rPr"), None)
+    if r_pr is None:
+        r_pr = OxmlElement("w:rPr")
+        element.insert(0, r_pr)
+    fonts = _child(r_pr, "rFonts")
+    changed = 0
+    for slot in ("ascii", "hAnsi", "eastAsia", "cs"):
+        value = dict(profile.get("fonts") or {}).get(slot)
+        if value:
+            changed += _set_attr(fonts, slot, value)
+    languages = dict(profile.get("languages") or {})
+    if languages:
+        lang = _child(r_pr, "lang")
+        for slot in ("val", "eastAsia", "bidi"):
+            if languages.get(slot):
+                changed += _set_attr(lang, slot, languages[slot])
+    half_points = round(float(profile.get("font_size_pt", 10.5)) * 2)
+    changed += _set_child_value(r_pr, "sz", "val", half_points)
+    changed += _set_child_value(r_pr, "szCs", "val", half_points)
+    header_values = dict(profile.get("header") or {}) if header else dict(profile.get("body") or {})
+    if "bold" in header_values:
+        changed += _set_child_value(r_pr, "b", "val", "1" if header_values["bold"] else "0")
+    return changed
+
+
+def _unique_cells(table: Any) -> list[Any]:
+    result: list[Any] = []
+    seen: set[Any] = set()
+    for row in table.rows:
+        for cell in row.cells:
+            if cell._tc in seen:
+                continue
+            seen.add(cell._tc)
+            result.append(cell)
+    return result
+
+
+def _unique_row_cells(row: Any) -> list[Any]:
+    result: list[Any] = []
+    seen: set[Any] = set()
+    for cell in row.cells:
+        if cell._tc in seen:
+            continue
+        seen.add(cell._tc)
+        result.append(cell)
+    return result
+
+
+def _child(parent: Any, local: str) -> Any:
+    existing = next((child for child in parent if etree.QName(child).localname == local), None)
+    if existing is not None:
+        return existing
+    child = OxmlElement(f"w:{local}")
+    parent.append(child)
+    return child
+
+
+def _set_child_value(parent: Any, local: str, name: str, value: Any) -> int:
+    return _set_attr(_child(parent, local), name, value)
+
+
+def _set_attr(element: Any, name: str, value: Any) -> int:
+    key = qn(f"w:{name}")
+    requested = str(value)
+    if element.get(key) == requested:
+        return 0
+    element.set(key, requested)
+    return 1
+
+
+def _remove_attr(element: Any, name: str) -> int:
+    key = qn(f"w:{name}")
+    if key not in element.attrib:
+        return 0
+    del element.attrib[key]
+    return 1
+
+
+def _points_to_twips(value: Any) -> int:
+    return round(float(value) * 20)

@@ -19,6 +19,7 @@ from .hashing import business_content_hash, exact_visible_text_hash, sha256_text
 from .policy_resolver import TextPolicyResolver
 from .segmentation import classify_tokens, protection_reasons, resolve_language, script_of, segment_graphemes, token_at
 from .segmentation.run_span_mapper import RunMapEntry, map_runs
+from .table_profile import enabled_table_profile, header_row_count
 
 
 class MicroTypographyAnalyzer:
@@ -26,6 +27,7 @@ class MicroTypographyAnalyzer:
 
     def __init__(self, config: Mapping[str, Any] | None = None) -> None:
         self.config = resolve_micro_typography_config(config)
+        self.table_profile = enabled_table_profile(self.config)
 
     def analyze(
         self,
@@ -69,12 +71,15 @@ class MicroTypographyAnalyzer:
                     section_index += 1
             elif block.kind == "table" and block.table is not None:
                 body_empty_count = 0
+                table_header_rows = header_row_count(block.table, self.table_profile or {"header_rows": 1})
                 # Hold element proxies themselves. ``id(element)`` is not a
                 # stable merged-cell key because lxml may recycle temporary
                 # Python proxies while iterating a large table.
                 seen_paragraphs: set[Any] = set()
                 for row_index, row in enumerate(block.table.rows):
                     for column_index, cell in enumerate(row.cells):
+                        paragraph_count = len(cell.paragraphs)
+                        non_empty_count = sum(1 for item in cell.paragraphs if item.text.strip())
                         for paragraph_index, paragraph in enumerate(cell.paragraphs):
                             marker = paragraph._p
                             if marker in seen_paragraphs:
@@ -82,7 +87,7 @@ class MicroTypographyAnalyzer:
                             seen_paragraphs.add(marker)
                             address = {"row": row_index, "column": column_index, "paragraph": paragraph_index}
                             paragraph_id = f"{source_id}:r{row_index}:c{column_index}:p{paragraph_index}"
-                            role = "table.header" if row_index == 0 else "table.body"
+                            role = "table.header" if row_index < table_header_rows else "table.body"
                             context = ContextPath(
                                 part="document", story_id="main", section_id=f"section_{section_index:04d}",
                                 container_type="table_cell", container_id=f"table:{source_id}", semantic_role=role,
@@ -94,6 +99,9 @@ class MicroTypographyAnalyzer:
                             finding = classify_empty_paragraph(
                                 source_id, context.object_id, paragraph._p, context,
                                 consecutive_index=0, config=self.config.get("cleanup", {}),
+                                table_profile=self.table_profile, table_address=address,
+                                table_paragraph_count=paragraph_count, table_non_empty_count=non_empty_count,
+                                table_paragraph_index=paragraph_index,
                             )
                             if finding:
                                 analysis.cleanup_findings.append(finding)
@@ -156,6 +164,7 @@ class MicroTypographyAnalyzer:
         findings = analyze_whitespace(
             source_id, context.object_id, text, context, tokens, self.config.get("cleanup", {}),
             structural_risks=structural_risks, table_address=table_address,
+            table_profile=self.table_profile,
         )
         return ParagraphAnalysis(
             source_id=source_id,

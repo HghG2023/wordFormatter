@@ -5,7 +5,7 @@ import re
 from typing import Iterable
 
 
-_AUTHORIZED_WHITESPACE = re.compile(r"[ \t\u3000]+")
+_AUTHORIZED_WHITESPACE = re.compile(r"[ \t\r\n\u3000]+")
 
 
 def sha256_text(value: str) -> str:
@@ -19,7 +19,8 @@ def exact_visible_text_hash(parts: Iterable[str]) -> str:
 def business_normalize(value: str) -> str:
     """Remove only explicitly authorized presentation whitespace.
 
-    Line boundaries, NBSP variants, punctuation, numbers and every other
+    Manual line breaks inside one paragraph are presentation whitespace, while
+    paragraph boundaries, NBSP variants, punctuation, numbers and every other
     business character remain significant.
     """
 

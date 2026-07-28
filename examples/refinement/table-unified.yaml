@@ -1,0 +1,39 @@
+micro_typography:
+  enabled: true
+  mode: apply
+  safety_level: conservative
+  preserve_business_content: true
+  require_exact_change_manifest: true
+  render_validation: auto
+  table_defaults:
+    enabled: true
+    apply_to: all
+    style_name: Table Grid
+    header_rows: auto
+    repeat_header: true
+    fonts:
+      ascii: Times New Roman
+      hAnsi: Times New Roman
+      eastAsia: 宋体
+      cs: Times New Roman
+    languages: {val: en-US, eastAsia: zh-CN}
+    font_size_pt: 10.5
+    format_protected_text: true
+    horizontal_alignment: center
+    vertical_alignment: center
+    indentation_pt: {left: 0, right: 0, first_line: 0}
+    paragraph_spacing_pt: {before: 0, after: 0}
+    line_spacing: 1.0
+    clear_tab_stops: true
+    cell_margins_twips: {top: 60, bottom: 60, left: 80, right: 80}
+    row_break_policy: avoid
+    long_row_character_threshold: 320
+    header: {bold: true}
+    body: {}
+    cleanup:
+      enabled: true
+      trim_cell_edges: true
+      collapse_redundant_spaces: true
+      remove_manual_line_breaks: true
+      remove_redundant_tabs: true
+      delete_redundant_empty_paragraphs: true

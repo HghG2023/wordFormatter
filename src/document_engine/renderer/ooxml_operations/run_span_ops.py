@@ -62,13 +62,16 @@ class ExactTextSpanOperationHandler:
             value = dict(operation.get("value") or {})
             address = _table_address(value, operation)
             resolved = locator.resolve_run_span(first_source_ref(operation), span, table_address=address)
-            if resolved.risk_flags:
-                raise SourceReferenceError("Exact replacement overlaps protected structures.", details={"risk_flags": list(resolved.risk_flags)})
+            replacement = str(value.get("text", ""))
+            blocking_risks = set(resolved.risk_flags)
+            if replacement in {"", " "}:
+                blocking_risks -= {"tab", "br", "cr"}
+            if blocking_risks:
+                raise SourceReferenceError("Exact replacement overlaps protected structures.", details={"risk_flags": sorted(blocking_risks)})
             boundaries = grapheme_boundaries(resolved.visible_text)
             if span.start not in boundaries or span.end not in boundaries:
                 raise SourceReferenceError("Exact replacement would split a grapheme cluster.")
             expected = str(value.get("expected_text", ""))
-            replacement = str(value.get("text", ""))
             actual = resolved.visible_text[span.start:span.end]
             if actual == replacement and actual != expected:
                 return {"status": "reused", "text": actual}, {"literal_text_changed": False}, [{"kind": "exact_change", "status": "reused"}]
@@ -180,14 +183,24 @@ def _replace_exact(resolved: ResolvedRunSpan, replacement: str) -> None:
         raise SourceReferenceError("Exact replacement requires a non-empty resolvable span.")
     non_text = [item for item in selected if etree.QName(item.element).localname != "t"]
     if non_text:
-        if replacement:
-            raise SourceReferenceError("Replacing structural whitespace with text is not supported.")
         for item in selected:
             if resolved.span.start > item.start or resolved.span.end < item.end:
                 raise SourceReferenceError("Structural whitespace replacement must cover complete nodes.")
+        if any(etree.QName(item.element).localname not in {"tab", "br", "cr"} for item in selected):
+            raise SourceReferenceError("Only tabs and manual line breaks may be normalized as structural whitespace.")
+        first_parent = selected[0].element.getparent()
+        first_position = first_parent.index(selected[0].element) if first_parent is not None else -1
+        for item in selected:
             parent = item.element.getparent()
             if parent is not None:
                 parent.remove(item.element)
+        if replacement:
+            if first_parent is None:
+                raise SourceReferenceError("Structural whitespace replacement lost its parent run.")
+            node = OxmlElement("w:t")
+            node.text = replacement
+            _preserve(node)
+            first_parent.insert(first_position, node)
         return
     first, last = selected[0], selected[-1]
     if first.element is last.element:

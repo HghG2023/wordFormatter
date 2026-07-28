@@ -6,7 +6,12 @@ from pathlib import Path
 
 import pytest
 from docx import Document
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Pt
+from lxml import etree
 
 from document_engine.refinement.micro_typography.analyzer import MicroTypographyAnalyzer
 from document_engine.refinement.micro_typography.configuration import resolve_micro_typography_config
@@ -62,6 +67,7 @@ def test_business_hash_only_ignores_authorized_presentation_whitespace() -> None
     assert business_content_hash(["10 kg"]) == business_content_hash(["10kg"])
     assert business_content_hash(["10 kg"]) != business_content_hash(["11 kg"])
     assert exact_visible_text_hash(["中文  测试"]) != exact_visible_text_hash(["中文测试"])
+    assert business_content_hash(["中文\n测试"]) == business_content_hash(["中文测试"])
 
 
 def test_profile_registry_merges_inheritance_and_rejects_cycles() -> None:
@@ -112,9 +118,94 @@ def test_registered_phase2_operations_and_capabilities() -> None:
         "set_run_language", "split_run_at_grapheme_boundary", "cleanup.replace_text_span_exact",
         "remove_redundant_whitespace_span", "normalize_whitespace_span", "remove_redundant_tab",
         "cleanup.delete_safe_empty_paragraph", "consolidate_safe_empty_paragraphs", "mark_for_review",
+        "micro.apply_table_profile",
     }
     assert required <= registry.names()
-    assert {"micro_typography.character_profile", "micro_typography.exact_replace", "micro_typography.safe_paragraph_delete"} <= registry.capabilities()
+    assert {
+        "micro_typography.character_profile", "micro_typography.exact_replace",
+        "micro_typography.safe_paragraph_delete", "micro_typography.table_profile",
+        "table.cell_alignment", "table.paragraph_normalization",
+    } <= registry.capabilities()
+
+
+def test_unified_table_profile_formats_cleans_and_is_idempotent(tmp_path: Path) -> None:
+    source = tmp_path / "table-source.docx"
+    first_output = tmp_path / "table-first.docx"
+    second_output = tmp_path / "table-second.docx"
+    document = Document()
+    table = document.add_table(rows=4, cols=3)
+    table.style = "Table Grid"
+    table.cell(0, 0).merge(table.cell(0, 1)).text = "  一级表头  "
+    table.cell(0, 2).text = " 分组 "
+    for column, value in enumerate(("序号", "字段", "说明")):
+        table.cell(1, column).text = value
+    paragraph = table.cell(2, 0).paragraphs[0]
+    paragraph.add_run("  中文")
+    paragraph.runs[-1].add_break()
+    paragraph.runs[-1].add_text("测试  ")
+    table.cell(2, 1).text = " CSNS-2026-001  English  words "
+    table.cell(2, 2).text = " 值 "
+    table.cell(2, 2).add_paragraph("")
+    table.cell(3, 0).text = "长行" * 80
+    table.cell(3, 1).text = "B-2026-001"
+    table.cell(3, 2).text = "完成"
+    for row in table.rows:
+        for cell in row.cells:
+            for item in cell.paragraphs:
+                item.paragraph_format.first_line_indent = Pt(12)
+    document.save(source)
+
+    config = _config()
+    config["table_defaults"]["enabled"] = True
+    config["table_defaults"]["style_name"] = "Table Grid"
+    config["table_defaults"]["row_break_policy"] = "auto"
+    config["table_defaults"]["long_row_character_threshold"] = 100
+    service = MicroTypographyService(config)
+    first = service.apply(source, first_output, report_dir=tmp_path / "table-reports-first")
+    assert first["status"] == "passed"
+
+    reopened = Document(first_output)
+    result_table = reopened.tables[0]
+    assert result_table.style.name == "Table Grid"
+    assert result_table.cell(2, 0).text == "中文测试"
+    assert result_table.cell(2, 1).text == "CSNS-2026-001 English words"
+    assert result_table.cell(2, 2).text == "值"
+    assert len(result_table.cell(2, 2).paragraphs) == 1
+
+    seen = set()
+    for row_index, row in enumerate(result_table.rows):
+        for cell in row.cells:
+            if cell._tc in seen:
+                continue
+            seen.add(cell._tc)
+            assert cell.vertical_alignment == WD_CELL_VERTICAL_ALIGNMENT.CENTER
+            for item in cell.paragraphs:
+                assert item.alignment == WD_ALIGN_PARAGRAPH.CENTER
+                assert item.paragraph_format.left_indent.pt == 0
+                assert item.paragraph_format.right_indent.pt == 0
+                assert item.paragraph_format.first_line_indent.pt == 0
+                for run in item.runs:
+                    if not run.text:
+                        continue
+                    fonts = run._r.get_or_add_rPr().get_or_add_rFonts()
+                    assert fonts.get(qn("w:eastAsia")) == "宋体"
+                    assert fonts.get(qn("w:ascii")) == "Times New Roman"
+                    assert fonts.get(qn("w:hAnsi")) == "Times New Roman"
+                    assert run.font.size.pt == 10.5
+                    if row_index < 2:
+                        assert run.bold is True
+
+    for row_index in (0, 1):
+        tr_pr = result_table.rows[row_index]._tr.get_or_add_trPr()
+        assert any(etree.QName(child).localname == "tblHeader" for child in tr_pr)
+    short_row_pr = result_table.rows[2]._tr.get_or_add_trPr()
+    long_row_pr = result_table.rows[3]._tr.get_or_add_trPr()
+    assert any(etree.QName(child).localname == "cantSplit" for child in short_row_pr)
+    assert not any(etree.QName(child).localname == "cantSplit" for child in long_row_pr)
+
+    second = service.apply(first_output, second_output, report_dir=tmp_path / "table-reports-second")
+    assert second["status"] == "passed"
+    assert second["changed_operation_count"] == 0
 
 
 def test_service_applies_exact_cleanup_preserves_business_content_and_is_idempotent(tmp_path: Path) -> None:

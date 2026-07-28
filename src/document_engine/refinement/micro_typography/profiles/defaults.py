@@ -15,6 +15,43 @@ def default_micro_typography_config() -> Dict[str, Any]:
         "render_validation": "auto",
         "emit_language_report": True,
         "emit_cleanup_report": True,
+        "table_defaults": {
+            # Opt-in because a document-wide table profile is intentionally
+            # stronger than the conservative language-only defaults.
+            "enabled": False,
+            "apply_to": "all",
+            "style_name": None,
+            "header_rows": "auto",
+            "repeat_header": True,
+            "fonts": {
+                "ascii": "Times New Roman",
+                "hAnsi": "Times New Roman",
+                "eastAsia": "宋体",
+                "cs": "Times New Roman",
+            },
+            "languages": {"val": "en-US", "eastAsia": "zh-CN"},
+            "font_size_pt": 10.5,
+            "format_protected_text": True,
+            "horizontal_alignment": "center",
+            "vertical_alignment": "center",
+            "indentation_pt": {"left": 0, "right": 0, "first_line": 0},
+            "paragraph_spacing_pt": {"before": 0, "after": 0},
+            "line_spacing": 1.0,
+            "clear_tab_stops": True,
+            "cell_margins_twips": {"top": 60, "bottom": 60, "left": 80, "right": 80},
+            "row_break_policy": "avoid",
+            "long_row_character_threshold": 320,
+            "header": {"bold": True},
+            "body": {},
+            "cleanup": {
+                "enabled": True,
+                "trim_cell_edges": True,
+                "collapse_redundant_spaces": True,
+                "remove_manual_line_breaks": True,
+                "remove_redundant_tabs": True,
+                "delete_redundant_empty_paragraphs": True,
+            },
+        },
         "language_profiles": {
             "zh_hans": {
                 "scripts": ["Han"],

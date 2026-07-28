@@ -15,7 +15,8 @@ class MicroTypographyPlugin:
     depends_on = ("typography", "table", "formula", "header_footer", "footnote_endnote")
     capabilities = frozenset({
         "micro_typography.character_profile", "run_span.split", "micro_typography.exact_replace",
-        "micro_typography.safe_paragraph_delete",
+        "micro_typography.safe_paragraph_delete", "micro_typography.table_profile",
+        "table.cell_alignment", "table.paragraph_normalization", "table.header_repeat",
     })
 
     def __init__(self) -> None:

@@ -29,4 +29,28 @@ def resolve_micro_typography_config(value: Mapping[str, Any] | None, *, strict: 
         raise ValueError("micro_typography language/location profiles must be objects")
     if not isinstance(result.get("rules"), list) or not isinstance(result.get("overrides"), list):
         raise ValueError("micro_typography rules/overrides must be lists")
+    _validate_table_defaults(result.get("table_defaults"))
     return result
+
+
+def _validate_table_defaults(value: Any) -> None:
+    if not isinstance(value, Mapping):
+        raise ValueError("micro_typography.table_defaults must be an object")
+    if value.get("apply_to") != "all":
+        raise ValueError("micro_typography.table_defaults.apply_to currently supports only 'all'")
+    header_rows = value.get("header_rows", "auto")
+    if header_rows != "auto" and (not isinstance(header_rows, int) or isinstance(header_rows, bool) or header_rows < 1):
+        raise ValueError("micro_typography.table_defaults.header_rows must be 'auto' or a positive integer")
+    if value.get("horizontal_alignment") not in {"left", "center", "right", "justify", "distribute"}:
+        raise ValueError("Unsupported table_defaults.horizontal_alignment")
+    if value.get("vertical_alignment") not in {"top", "center", "bottom"}:
+        raise ValueError("Unsupported table_defaults.vertical_alignment")
+    if value.get("row_break_policy") not in {"allow", "avoid", "auto", "preserve"}:
+        raise ValueError("Unsupported table_defaults.row_break_policy")
+    if float(value.get("font_size_pt", 0)) <= 0:
+        raise ValueError("table_defaults.font_size_pt must be positive")
+    if float(value.get("line_spacing", 0)) <= 0:
+        raise ValueError("table_defaults.line_spacing must be positive")
+    for section in ("fonts", "languages", "indentation_pt", "paragraph_spacing_pt", "cell_margins_twips", "header", "body", "cleanup"):
+        if not isinstance(value.get(section), Mapping):
+            raise ValueError(f"table_defaults.{section} must be an object")

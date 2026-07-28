@@ -26,14 +26,24 @@ def analyze_whitespace(
     *,
     structural_risks: tuple[str, ...] = (),
     table_address: dict[str, int] | None = None,
+    table_profile: Mapping[str, Any] | None = None,
 ) -> list[CleanupFinding]:
     result: list[CleanupFinding] = []
     spaces = dict(config.get("spaces", {}))
     tabs = dict(config.get("tabs", {}))
-    if structural_risks:
+    table_cleanup = dict((table_profile or {}).get("cleanup", {}))
+    table_cleanup_enabled = context.container_type == "table_cell" and bool(table_cleanup.get("enabled", False))
+    permitted_structural = set()
+    if table_cleanup_enabled and table_cleanup.get("remove_manual_line_breaks", True):
+        permitted_structural.update({"br", "cr"})
+    if table_cleanup_enabled and table_cleanup.get("remove_redundant_tabs", True):
+        permitted_structural.add("tab")
+    if set(structural_risks) - permitted_structural:
         return result
     candidates: list[tuple[str, int, int, str, str]] = []
-    if spaces.get("enabled", False):
+    if table_cleanup_enabled:
+        candidates.extend(_table_cell_whitespace_candidates(text, table_cleanup))
+    elif spaces.get("enabled", False):
         if spaces.get("trim_cjk_leading_trailing", True):
             match = re.match(rf"^ +(?=[{_CJK}])", text)
             if match:
@@ -52,14 +62,18 @@ def analyze_whitespace(
                 candidates.append(("space_after_cjk_opening_punctuation", match.start(), match.end(), match.group(0), ""))
         for match in _CONTROL.finditer(text):
             candidates.append(("illegal_control_character", match.start(), match.end(), match.group(0), ""))
-    if tabs.get("enabled", False) and context.container_type == "body":
+    if not table_cleanup_enabled and tabs.get("enabled", False) and context.container_type == "body":
         # A repeated tab surrounded by CJK is a strong pasted-spacing signal.
         for match in re.finditer(rf"(?<=[{_CJK}])\t{{2,}}(?=[{_CJK}])", text):
             candidates.append(("redundant_tab", match.start(), match.end(), match.group(0), ""))
     boundaries = grapheme_boundaries(text)
     for kind, start, end, before, after in candidates:
         protected = [token.kind for token in tokens if token.protected and token.start < end and start < token.end]
-        table_header_spacing = context.semantic_role == "table.header" and kind != "illegal_control_character"
+        table_header_spacing = (
+            context.semantic_role == "table.header"
+            and kind != "illegal_control_character"
+            and not table_cleanup_enabled
+        )
         safe = (
             start in boundaries and end in boundaries and not protected
             and "\u00a0" not in before and "\u202f" not in before
@@ -95,10 +109,20 @@ def classify_empty_paragraph(
     *,
     consecutive_index: int,
     config: Mapping[str, Any],
+    table_profile: Mapping[str, Any] | None = None,
+    table_address: dict[str, int] | None = None,
+    table_paragraph_count: int = 1,
+    table_non_empty_count: int = 0,
+    table_paragraph_index: int = 0,
 ) -> CleanupFinding | None:
     from lxml import etree
 
-    if not bool(config.get("blank_paragraphs", {}).get("enabled", False)):
+    table_cleanup = dict((table_profile or {}).get("cleanup", {}))
+    table_cleanup_enabled = context.container_type == "table_cell" and bool(
+        table_cleanup.get("enabled", False)
+        and table_cleanup.get("delete_redundant_empty_paragraphs", True)
+    )
+    if not bool(config.get("blank_paragraphs", {}).get("enabled", False)) and not table_cleanup_enabled:
         return None
     visible = "".join(node.text or "" for node in paragraph_element.iter() if etree.QName(node).localname == "t")
     if visible.strip():
@@ -115,8 +139,15 @@ def classify_empty_paragraph(
     if ppr is not None:
         visual_properties = {etree.QName(child).localname for child in ppr} & {"pBdr", "shd", "tabs", "pageBreakBefore", "keepNext", "keepLines"}
     container_required = context.container_type == "table_cell"
-    safe = consecutive_index > 0 and not structural and not visual_properties and not container_required
-    kind = "spacing_candidate" if safe else (
+    safe_table_delete = bool(
+        table_cleanup_enabled
+        and table_paragraph_count > 1
+        and (table_non_empty_count > 0 or table_paragraph_index > 0)
+        and not structural
+        and not visual_properties
+    )
+    safe = safe_table_delete or (consecutive_index > 0 and not structural and not visual_properties and not container_required)
+    kind = "redundant_table_cell_empty_paragraph" if safe_table_delete else "spacing_candidate" if safe else (
         "container_required" if container_required else "structural_empty" if structural else "anchored_empty" if visual_properties else "unknown_empty"
     )
     digest = canonical_hash({"source": source_id, "kind": kind, "xml": etree.tostring(paragraph_element).decode("utf-8", "replace")})
@@ -130,7 +161,60 @@ def classify_empty_paragraph(
         risk="medium" if safe else "high",
         safe_to_apply=safe,
         review_reason=None if safe else ("container_required" if container_required else "not_proven_redundant"),
+        table_address=table_address,
     )
+
+
+def _table_cell_whitespace_candidates(text: str, config: Mapping[str, Any]) -> list[tuple[str, int, int, str, str]]:
+    candidates: list[tuple[str, int, int, str, str]] = []
+    content_start = 0
+    content_end = len(text)
+    if config.get("trim_cell_edges", True):
+        leading = re.match(r"^[ \u3000]+", text)
+        if leading:
+            candidates.append(("table_cell_leading_spaces", leading.start(), leading.end(), leading.group(0), ""))
+            content_start = leading.end()
+        trailing = re.search(r"[ \u3000]+$", text)
+        if trailing and trailing.start() >= content_start:
+            candidates.append(("table_cell_trailing_spaces", trailing.start(), trailing.end(), trailing.group(0), ""))
+            content_end = trailing.start()
+    if config.get("collapse_redundant_spaces", True):
+        for match in re.finditer(r"[ \u3000]+", text[content_start:content_end]):
+            start = content_start + match.start()
+            end = content_start + match.end()
+            before = text[start:end]
+            left = text[start - 1] if start else ""
+            right = text[end] if end < len(text) else ""
+            after = "" if _space_is_layout_only(left, right) else " "
+            if before != after:
+                candidates.append(("table_cell_redundant_spaces", start, end, before, after))
+    if config.get("remove_manual_line_breaks", True):
+        for match in re.finditer(r"\n+", text):
+            left = text[match.start() - 1] if match.start() else ""
+            right = text[match.end()] if match.end() < len(text) else ""
+            after = " " if _needs_word_separator(left, right) else ""
+            candidates.append(("table_cell_manual_line_break", match.start(), match.end(), match.group(0), after))
+    if config.get("remove_redundant_tabs", True):
+        for match in re.finditer(r"\t+", text):
+            left = text[match.start() - 1] if match.start() else ""
+            right = text[match.end()] if match.end() < len(text) else ""
+            after = " " if _needs_word_separator(left, right) else ""
+            candidates.append(("table_cell_redundant_tab", match.start(), match.end(), match.group(0), after))
+    for match in _CONTROL.finditer(text):
+        candidates.append(("illegal_control_character", match.start(), match.end(), match.group(0), ""))
+    return candidates
+
+
+def _space_is_layout_only(left: str, right: str) -> bool:
+    if not left or not right:
+        return True
+    if left in _OPENING or right in _CLOSING:
+        return True
+    return bool(re.fullmatch(rf"[{_CJK}]", left) and re.fullmatch(rf"[{_CJK}]", right))
+
+
+def _needs_word_separator(left: str, right: str) -> bool:
+    return bool(left and right and left.isascii() and right.isascii() and left.isalnum() and right.isalnum())
 
 
 def _deduplicate(values: list[CleanupFinding]) -> list[CleanupFinding]:

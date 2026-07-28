@@ -11,7 +11,7 @@ from .note_ops import NoteOperationHandler
 from .numbering_ops import NumberingOperationHandler
 from .paragraph_ops import ParagraphOperationHandler
 from .section_ops import SectionOperationHandler
-from .table_ops import TableOperationHandler
+from .table_ops import TableOperationHandler, TableProfileOperationHandler
 from .cleanup_ops import ReviewMarkerOperationHandler, SafeEmptyParagraphOperationHandler
 from .run_span_ops import CharacterProfileOperationHandler, ExactTextSpanOperationHandler
 
@@ -29,6 +29,7 @@ def register_refinement_handlers(registry: OperationRegistry) -> None:
     registry.register("section.wrap_landscape", SectionOperationHandler())
     registry.register("section.configure_page_numbering", SectionOperationHandler())
     registry.register("table.format", TableOperationHandler())
+    registry.register("micro.apply_table_profile", TableProfileOperationHandler())
     registry.register("image.fit", ImageOperationHandler())
     paragraph = ParagraphOperationHandler()
     for name in {

@@ -6,6 +6,7 @@ from typing import Any, Mapping
 from document_engine.utils.hashing import canonical_hash
 
 from .contracts import MicroTypographyAnalysis, MicroTypographyPlan, TextChange
+from .table_profile import enabled_table_profile
 
 
 class MicroTypographyPlanner:
@@ -26,11 +27,39 @@ class MicroTypographyPlanner:
         if self.config.get("mode") == "audit_only":
             return result
         intents: list[dict[str, Any]] = []
+        table_profile = enabled_table_profile(self.config)
+        if table_profile:
+            seen_tables: set[str] = set()
+            for paragraph in analysis.paragraphs:
+                if paragraph.context.container_type != "table_cell" or paragraph.source_id in seen_tables:
+                    continue
+                seen_tables.add(paragraph.source_id)
+                intents.append(_intent(
+                    action="micro.apply_table_profile",
+                    source_id=paragraph.source_id,
+                    object_id=paragraph.context.container_id or paragraph.context.object_id,
+                    span=None,
+                    table_address=None,
+                    value={"profile": table_profile},
+                    preconditions={
+                        "composable": True,
+                        "required_capabilities": [
+                            "micro_typography.table_profile", "table.cell_alignment",
+                            "table.paragraph_normalization", "table.header_repeat",
+                        ],
+                    },
+                    expected_effects={"literal_text_changed": False, "paragraph_delta": 0, "media_invariant": True, "relationship_invariant": True},
+                    reason="Apply the configured document-wide table, cell, paragraph, header, and pagination profile.",
+                    target_node_id=paragraph.context.paragraph_id or "",
+                    risk="low",
+                ))
         for paragraph in analysis.paragraphs:
             target_node_id = paragraph.context.paragraph_id or ""
             for span in paragraph.language_spans:
                 policy = policy_by_span[span.span_id]
-                if span.protected or not policy.properties:
+                if _table_profile_covers_policy(paragraph, policy.properties, table_profile):
+                    continue
+                if not policy.properties or (span.protected and not _may_format_protected_span(paragraph, span, table_profile)):
                     continue
                 intent = _intent(
                     action="micro.apply_character_profile",
@@ -91,13 +120,13 @@ class MicroTypographyPlanner:
                         risk="low",
                     )
                     cleanup_by_target[_target_key(paragraph.source_id, finding.table_address)].append(item)
-                elif finding.kind == "spacing_candidate":
+                elif finding.kind in {"spacing_candidate", "redundant_table_cell_empty_paragraph"}:
                     item = _intent(
                         action="cleanup.delete_safe_empty_paragraph",
                         source_id=finding.source_id,
                         object_id=finding.object_id,
                         span=None,
-                        table_address=None,
+                        table_address=finding.table_address,
                         value={"finding_id": finding.finding_id, "xml_hash": paragraph.xml_hash, "body_order": paragraph.context.logical_position.get("body_order")},
                         preconditions={"xml_hash": paragraph.xml_hash, "required_capabilities": ["micro_typography.safe_paragraph_delete"]},
                         expected_effects={"literal_text_changed": False, "paragraph_delta": -1, "media_invariant": True, "relationship_invariant": True},
@@ -117,7 +146,7 @@ class MicroTypographyPlanner:
                 intents.append(item)
         # Body deletions run bottom-to-top so source ids/body positions do not drift.
         previous = ""
-        for item in sorted(deletion_intents, key=lambda value: -int(value["value"].get("body_order", -1))):
+        for item in sorted(deletion_intents, key=_deletion_sort_key):
             if previous:
                 item["depends_on"].append(previous)
             previous = item["intent_id"]
@@ -172,3 +201,49 @@ def _hash(value: str) -> str:
     import hashlib
 
     return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _may_format_protected_span(paragraph: Any, span: Any, table_profile: dict[str, Any] | None) -> bool:
+    if not table_profile or not bool(table_profile.get("format_protected_text", False)):
+        return False
+    if paragraph.context.container_type != "table_cell":
+        return False
+    return not any(
+        reason.startswith("structure:") or reason == "rtl_conservative"
+        for reason in span.protection_reasons
+    )
+
+
+def _table_profile_covers_policy(paragraph: Any, properties: dict[str, Any], table_profile: dict[str, Any] | None) -> bool:
+    if not properties or not table_profile or paragraph.context.container_type != "table_cell":
+        return False
+    covered: dict[str, Any] = {}
+    for slot, value in dict(table_profile.get("fonts") or {}).items():
+        if slot in {"ascii", "hAnsi", "eastAsia", "cs"} and value:
+            covered[f"font.{slot}"] = value
+    covered["font.size_pt"] = table_profile.get("font_size_pt")
+    for slot, value in dict(table_profile.get("languages") or {}).items():
+        if slot in {"val", "eastAsia", "bidi"} and value:
+            covered[f"lang.{slot}"] = value
+    section = "header" if paragraph.context.semantic_role == "table.header" else "body"
+    section_values = dict(table_profile.get(section) or {})
+    if "bold" in section_values:
+        covered["font.bold"] = bool(section_values["bold"])
+    return all(key in covered and _equivalent_policy_value(covered[key], value) for key, value in properties.items())
+
+
+def _equivalent_policy_value(left: Any, right: Any) -> bool:
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return float(left) == float(right)
+    return left == right
+
+
+def _deletion_sort_key(item: dict[str, Any]) -> tuple[int, int, int, int]:
+    value = dict(item.get("value") or {})
+    address = dict(value.get("table_address") or {})
+    return (
+        -int(value.get("body_order", -1)),
+        -int(address.get("row", -1)),
+        -int(address.get("column", -1)),
+        -int(address.get("paragraph", -1)),
+    )
