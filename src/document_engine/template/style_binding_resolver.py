@@ -20,8 +20,32 @@ PARAGRAPH_ROLES = {
     "figure.container",
     "caption.figure",
     "caption.table",
+    "caption.formula",
+    "formula.normal",
+    "appendix.heading",
+    "paragraph.quote",
+    "paragraph.note",
+    "paragraph.warning",
+    "paragraph.conclusion",
+    "paragraph.recommendation",
+    "paragraph.example",
+    "paragraph.code",
+    "footnote.normal",
+    "endnote.normal",
+    "bibliography.entry",
+    *{f"toc.level_{level}" for level in range(1, 10)},
 }
 TABLE_ROLES = {"table.normal"}
+
+ROLE_FALLBACKS = {
+    "formula.normal": ("caption.formula", "paragraph.normal"),
+    "appendix.heading": ("appendix.normal", "heading.level_1"),
+    "footnote.normal": ("paragraph.normal",),
+    "endnote.normal": ("paragraph.normal",),
+    "bibliography.entry": ("paragraph.normal",),
+    **{f"paragraph.{name}": ("paragraph.normal",) for name in ("quote", "note", "warning", "conclusion", "recommendation", "example", "code")},
+    **{f"toc.level_{level}": ("paragraph.normal",) for level in range(1, 10)},
+}
 
 
 def required_semantic_roles(tree: DocumentTree) -> list[str]:
@@ -46,10 +70,11 @@ class StyleBindingResolver:
         anchor_mapping: StyleAnchorMapping | None = None,
         *,
         strict: bool = True,
+        required_roles: Iterable[str] = (),
     ) -> Dict[str, Any]:
         bindings: list[StyleBinding] = []
         issues: list[Dict[str, Any]] = []
-        required = required_semantic_roles(tree)
+        required = sorted(set(required_semantic_roles(tree)) | {str(role) for role in required_roles})
         chosen: Dict[str, tuple[Any, str, float]] = {}
         for role in required:
             expected_type = "table" if role in TABLE_ROLES else "paragraph"
@@ -72,10 +97,12 @@ class StyleBindingResolver:
             if role in chosen:
                 continue
             explicit = profile.style_for(role)
+            if not explicit:
+                explicit = next((profile.style_for(fallback) for fallback in ROLE_FALLBACKS.get(role, ()) if profile.style_for(fallback)), None)
             if explicit and "," not in explicit and "，" not in explicit:
                 entry = catalog.resolve_unique(explicit, expected_type)
                 if entry:
-                    chosen[role] = (entry, "explicit_profile_fallback", 1.0)
+                    chosen[role] = (entry, "semantic_role_fallback" if profile.style_for(role) is None else "explicit_profile_fallback", 1.0)
                     continue
             if explicit and ("," in explicit or "，" in explicit):
                 issues.append({"code": "ambiguous_style_candidate_string", "semantic_role": role, "value": explicit})

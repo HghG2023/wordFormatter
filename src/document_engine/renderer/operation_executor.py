@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict, dataclass
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
@@ -29,13 +29,26 @@ class OperationResult:
     message: str = ""
     duration_ms: float = 0.0
     error_code: str | None = None
+    expected_effects: Dict[str, Any] | None = None
+    actual_effects: Dict[str, Any] | None = None
+    idempotency_key: str = ""
+    origin_intent_id: str = ""
+    evidence: List[Dict[str, Any]] | None = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
 
 def execute_operation(operation: Dict[str, Any], locator_or_indexes: SourceLocator | Dict[str, Any]) -> OperationResult:
-    """Execute one operation exactly; failures never become silent success."""
+    """Dispatch one operation through the registered handler contract."""
+
+    from .operation_registry import default_operation_registry
+
+    return default_operation_registry().execute(operation, locator_or_indexes)
+
+
+def _execute_legacy_operation(operation: Dict[str, Any], locator_or_indexes: SourceLocator | Dict[str, Any]) -> OperationResult:
+    """Execute a historical style/layout operation behind a registry adapter."""
 
     started = time.perf_counter()
     op = str(operation.get("operation", ""))
@@ -49,6 +62,10 @@ def execute_operation(operation: Dict[str, Any], locator_or_indexes: SourceLocat
         requested_value=operation.get("value"),
         actual_value=None,
         status="failed",
+        expected_effects=dict(operation.get("expected_effects", {})),
+        idempotency_key=str(operation.get("idempotency_key", "")),
+        origin_intent_id=str(operation.get("origin_intent_id", "")),
+        evidence=[],
     )
     try:
         target = _resolve(source_refs, locator_or_indexes, operation.get("preconditions", {}))
@@ -117,6 +134,8 @@ def execute_operation(operation: Dict[str, Any], locator_or_indexes: SourceLocat
             result.error_code = "RENDER_OPERATION_FAILED"
             return _finish(result, started)
         result.status = "success"
+        result.actual_effects = _legacy_actual_effects(op, result.actual_value)
+        result.evidence = [{"kind": "operation_result", "actual_value": result.actual_value}]
         return _finish(result, started)
     except SourceReferenceError as exc:
         result.status = "failed" if operation.get("critical", True) else "review_required"
@@ -343,3 +362,13 @@ def _repeat_table_header(target: Any, enabled: bool) -> Dict[str, Any]:
 def _finish(result: OperationResult, started: float) -> OperationResult:
     result.duration_ms = round((time.perf_counter() - started) * 1000, 3)
     return result
+
+
+def _legacy_actual_effects(operation: str, actual_value: Any) -> Dict[str, Any]:
+    return {
+        "operation": operation,
+        "applied": True,
+        "style_changed": operation in {"apply_paragraph_style", "apply_table_style"},
+        "layout_changed": operation.startswith("set_") or operation in {"resize_images", "repeat_table_header", "clear_direct_formatting"},
+        "actual_value": actual_value,
+    }

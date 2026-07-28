@@ -20,6 +20,10 @@ from document_engine.template.loader import load_template_bundle
 from document_engine.template.style_catalog import build_style_catalog
 from document_engine.utils.errors import DocumentEngineError
 from document_engine.utils.json_io import to_json_file
+from document_engine.refinement.config import resolve_refinement_config
+from document_engine.refinement.contracts import NativeWordInventory
+from document_engine.refinement.native_inventory import build_native_word_inventory
+from document_engine.utils.hashing import canonical_hash
 
 
 def prepare_document(
@@ -108,10 +112,43 @@ def _prepare_document(
     catalog_source = (root / "template" / snapshot["template_docx"]) if snapshot.get("template_docx") else input_copy
     catalog = build_style_catalog(catalog_source, template_uid=snapshot.get("template_uid"))
 
+    effective = config or EngineConfig()
+    effective.refinement = resolve_refinement_config(
+        explicit=effective.refinement or None,
+        template=bundle.profile.refinement or None,
+    ).to_dict()
+    effective.template_uid = catalog.template_uid
+    effective.template_hash = catalog.template_hash
+    effective.validate()
+    config_hash = canonical_hash(effective.to_dict())
+
     timings: Dict[str, float] = {}
     started = time.perf_counter()
     raw_document = extract_raw_document(input_copy)
     timings["extract_ms"] = _elapsed_ms(started)
+    started = time.perf_counter()
+    refinement_config = effective.refinement
+    if refinement_config.get("enabled", False):
+        native_inventory = build_native_word_inventory(
+            input_copy,
+            source_sha256=raw_document.source_sha256,
+            template_hash=catalog.template_hash,
+            config_hash=config_hash,
+            template_version=bundle.profile.version,
+            scan_headers_footers=bool(refinement_config["native_inventory"].get("scan_headers_footers", True)),
+            scan_footnotes_endnotes=bool(refinement_config["native_inventory"].get("scan_footnotes_endnotes", True)),
+        )
+    else:
+        native_inventory = NativeWordInventory(
+            source_sha256=raw_document.source_sha256,
+            template_hash=catalog.template_hash,
+            config_hash=config_hash,
+            tool_version=effective.engine_version,
+            template_version=bundle.profile.version,
+            counts={"scan_skipped": 1},
+            execution_environment={"status": "disabled"},
+        )
+    timings["native_inventory_ms"] = _elapsed_ms(started)
     started = time.perf_counter()
     feature_report = build_feature_report(raw_document)
     timings["feature_ms"] = _elapsed_ms(started)
@@ -120,9 +157,6 @@ def _prepare_document(
     timings["rules_ms"] = _elapsed_ms(started)
     request = build_decision_request(raw_document, feature_report, rule_evidence)
 
-    effective = config or EngineConfig()
-    effective.template_uid = catalog.template_uid
-    effective.template_hash = catalog.template_hash
     effective.schema_versions.update(
         {
             "raw_document": raw_document.version,
@@ -130,7 +164,9 @@ def _prepare_document(
             "decision_request": request.schema_version,
             "decision_response": "structure-decision-response-v1",
             "document_tree": "document-tree-v3",
-            "render_tree": "render-tree-v3",
+            "render_tree": "render-tree-v4",
+            "native_word_inventory": native_inventory.schema_version,
+            "document_refinement_plan": "document-refinement-plan-v1",
         }
     )
     effective.validate()
@@ -147,6 +183,7 @@ def _prepare_document(
         created_at=datetime.now(timezone.utc).isoformat(),
     )
     save_raw_document(raw_document, root / artifacts["raw_document"])
+    to_json_file(native_inventory.to_dict(), root / artifacts["native_word_inventory"])
     to_json_file(raw_document.source_inventory, root / artifacts["source_inventory"])
     to_json_file(feature_report, root / artifacts["feature_report"])
     to_json_file(rule_evidence, root / artifacts["rule_evidence"])
@@ -160,6 +197,7 @@ def _prepare_document(
         {"stage": "input", "status": "success", "artifact": artifacts["source_inventory"], "source_sha256": raw_document.source_sha256},
         {"stage": "template", "status": "success", "source_type": snapshot["source_type"], "template_uid": snapshot.get("template_uid")},
         {"stage": "extract", "status": "success", "artifact": artifacts["raw_document"], "duration_ms": timings["extract_ms"]},
+        {"stage": "native_inventory", "status": "success" if refinement_config.get("enabled", False) else "skipped", "artifact": artifacts["native_word_inventory"], "logical_field_count": len(native_inventory.fields), "risk_count": len(native_inventory.high_risk_structures), "duration_ms": timings["native_inventory_ms"]},
         {"stage": "features", "status": "success", "artifact": artifacts["feature_report"], "duration_ms": timings["feature_ms"]},
         {"stage": "rules", "status": "success", "artifact": artifacts["rule_evidence"], "duration_ms": timings["rules_ms"]},
         {"stage": "decision_request", "status": "success", "artifact": artifacts["decision_request"], "request_hash": request.request_hash},
@@ -219,6 +257,7 @@ def _artifact_map() -> Dict[str, str]:
     return {
         "run_manifest": "run_manifest.json",
         "source_inventory": "source_inventory.json",
+        "native_word_inventory": "native_word_inventory.json",
         "raw_document": "raw_document.json",
         "feature_report": "feature_report.json",
         "rule_evidence": "rule_evidence.json",
@@ -232,6 +271,17 @@ def _artifact_map() -> Dict[str, str]:
         "style_import_report": "style_import_report.json",
         "render": "render.json",
         "render_report": "render_report.json",
+        "render_execution_report": "render_execution_report.json",
+        "document_refinement_plan": "document_refinement_plan.json",
+        "refinement_validation_report": "refinement_validation_report.json",
+        "object_registry": "object_registry.json",
+        "field_update_report": "field_update_report.json",
+        "field_validation_report": "field_validation_report.json",
+        "structural_integrity_report": "structural_integrity_report.json",
+        "layout_validation_report": "layout_validation_report.json",
+        "visual_regression_report": "visual_regression_report.json",
+        "review_items": "review_items.json",
+        "review_report_html": "review_report.html",
         "content_integrity_report": "content_integrity_report.json",
         "quality_report": "quality_report.json",
         "quality_report_html": "quality_report.html",

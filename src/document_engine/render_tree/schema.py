@@ -46,7 +46,7 @@ class RenderNode:
 class RenderTree:
     """Validated execution plan; no renderer is allowed to infer missing styles."""
 
-    version: str = "render-tree-v3"
+    version: str = "render-tree-v4"
     root_id: str = "document"
     nodes: Dict[str, RenderNode] = field(default_factory=dict)
     template_profile: Dict[str, Any] = field(default_factory=dict)
@@ -56,6 +56,7 @@ class RenderTree:
     caption_library: List[Dict[str, str]] = field(default_factory=list)
     references: List[Dict[str, Any]] = field(default_factory=list)
     audit_log: List[Dict[str, Any]] = field(default_factory=list)
+    refinement: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -69,6 +70,7 @@ class RenderTree:
             "caption_library": self.caption_library,
             "references": self.references,
             "audit_log": self.audit_log,
+            "refinement": self.refinement,
         }
 
     @classmethod
@@ -84,4 +86,5 @@ class RenderTree:
             caption_library=[dict(item) for item in data.get("caption_library", [])],
             references=[dict(item) for item in data.get("references", [])],
             audit_log=[dict(item) for item in data.get("audit_log", [])],
+            refinement=dict(data.get("refinement", {})),
         )

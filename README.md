@@ -1,5 +1,11 @@
 # WordFormatter 企业 DOCX 语义编译器
 
+## 企业级细节排版增强
+
+可选的 refinement 子系统现已提供原生域/书签/编号/节/表格/图片清单、可审阅的确定性计划、事务式 OOXML 执行、Word COM/LibreOffice/打开时更新终结器，以及计划感知的完整性门禁。旧调用方未显式启用时保持原行为。
+
+从 `--refinement-profile examples/refinement/company-report.yaml --refinement-mode dry-run` 开始；完整配置、架构和运维说明见 `docs/configuration/refinement.md`、`docs/architecture/refinement-subsystem.md` 与 `docs/operations/word-com-finalizer.md`。
+
 WordFormatter 将 DOCX 按“源事实 → 语义决策 → 文档树 → 精确样式绑定 → 原位编译 → 完整性门禁”处理。默认路径不会重写可见文本，不会重建图片、表格、域或未知对象；所有决策和格式操作均可追溯到原始 OOXML 对象。
 
 当前企业交付主入口为 `src/document_engine`。`process_one()` 仅保留为 deprecated 兼容入口，新系统与 CLI 均使用 `document_engine.workflow`。

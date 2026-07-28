@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from docx.document import Document as DocumentObject
+from docx.image.image import Image as DocxImage
 from docx.oxml.ns import qn
 from docx.shared import Pt
 from lxml import etree
@@ -34,6 +35,10 @@ def _paragraph_features(block: DocxBlock, document: DocumentObject) -> Dict[str,
     paragraph = block.paragraph
     assert paragraph is not None
     runs = list(paragraph.runs)
+    # python-docx resolves default styles with a linear scan. Resolve each
+    # paragraph/run style once and reuse it across the four effective-font
+    # properties; this keeps large-document extraction linear in block count.
+    paragraph_style = paragraph.style
     weighted_lengths = [max(len(run.text or ""), 1) for run in runs]
     total_weight = sum(weighted_lengths) or 1
     fonts = Counter()
@@ -42,11 +47,12 @@ def _paragraph_features(block: DocxBlock, document: DocumentObject) -> Dict[str,
     italic_weight = 0
     run_signatures = []
     for run, weight in zip(runs, weighted_lengths):
-        font_name = _effective_run_font_value(run, paragraph, document, "name") or ""
-        effective_size = _effective_run_font_value(run, paragraph, document, "size")
+        run_style = run.style
+        font_name = _effective_run_font_value(run, paragraph_style, document, "name", run_style=run_style) or ""
+        effective_size = _effective_run_font_value(run, paragraph_style, document, "size", run_style=run_style)
         font_size = int(effective_size) if effective_size is not None else None
-        bold = _effective_run_font_value(run, paragraph, document, "bold")
-        italic = _effective_run_font_value(run, paragraph, document, "italic")
+        bold = _effective_run_font_value(run, paragraph_style, document, "bold", run_style=run_style)
+        italic = _effective_run_font_value(run, paragraph_style, document, "italic", run_style=run_style)
         if font_name:
             fonts[font_name] += weight
         if font_size is not None:
@@ -58,7 +64,7 @@ def _paragraph_features(block: DocxBlock, document: DocumentObject) -> Dict[str,
         run_signatures.append((font_name, font_size, bold, italic, run.font.superscript, run.font.subscript))
 
     fmt = paragraph.paragraph_format
-    style = paragraph.style
+    style = paragraph_style
     relationship_facts = _relationship_facts(block, document)
     text = paragraph.text or ""
     has_drawing = _has_local(block.element, "drawing")
@@ -75,7 +81,7 @@ def _paragraph_features(block: DocxBlock, document: DocumentObject) -> Dict[str,
         "uniform_run_format": len(set(run_signatures)) <= 1,
     }
     layout_features = {
-        "alignment": _json_value(_effective_paragraph_alignment(paragraph)),
+        "alignment": _json_value(_effective_paragraph_alignment(paragraph, paragraph_style)),
         "left_indent": _length(fmt.left_indent),
         "first_line_indent": _length(fmt.first_line_indent),
         "space_before": _length(fmt.space_before),
@@ -86,8 +92,8 @@ def _paragraph_features(block: DocxBlock, document: DocumentObject) -> Dict[str,
         "page_break_before": fmt.page_break_before,
         "has_page_break": block.has_page_break,
         "has_section_break": block.has_section_break,
-        "outline_level": _paragraph_outline_level(paragraph),
-        "numbering_level": _paragraph_numbering_level(paragraph),
+        "outline_level": _paragraph_outline_level(paragraph, paragraph_style),
+        "numbering_level": _paragraph_numbering_level(paragraph, paragraph_style),
     }
     content_features = {
         "has_image": bool(relationship_facts),
@@ -156,6 +162,9 @@ def _relationship_facts(block: DocxBlock, document: DocumentObject) -> list[Dict
         part = relationship.target_part
         blob = bytes(getattr(part, "blob", b""))
         extent = extents[index] if index < len(extents) else None
+        width_emu = int(_attribute_local(extent, "cx") or 0) if extent is not None else None
+        height_emu = int(_attribute_local(extent, "cy") or 0) if extent is not None else None
+        image_metrics = _image_metrics(blob, width_emu, height_emu)
         facts.append(
             {
                 "relationship_id": relationship_id,
@@ -165,12 +174,39 @@ def _relationship_facts(block: DocxBlock, document: DocumentObject) -> list[Dict
                 "image_format": Path(str(relationship.target_ref)).suffix.lower().lstrip("."),
                 "resource_sha256": f"sha256:{hashlib.sha256(blob).hexdigest()}",
                 "size_bytes": len(blob),
-                "width_emu": int(_attribute_local(extent, "cx") or 0) if extent is not None else None,
-                "height_emu": int(_attribute_local(extent, "cy") or 0) if extent is not None else None,
+                "width_emu": width_emu,
+                "height_emu": height_emu,
                 "placement": "anchor" if _has_local(block.element, "anchor") else "inline",
+                **image_metrics,
             }
         )
     return facts
+
+
+def _image_metrics(blob: bytes, width_emu: int | None, height_emu: int | None) -> Dict[str, Any]:
+    try:
+        image = DocxImage.from_blob(blob)
+        pixel_width = int(image.px_width)
+        pixel_height = int(image.px_height)
+        width_inches = float(width_emu or 0) / 914400
+        height_inches = float(height_emu or 0) / 914400
+        effective = [
+            value
+            for value in (
+                pixel_width / width_inches if width_inches > 0 else None,
+                pixel_height / height_inches if height_inches > 0 else None,
+            )
+            if value is not None
+        ]
+        return {
+            "pixel_width": pixel_width,
+            "pixel_height": pixel_height,
+            "native_dpi_x": int(image.horz_dpi),
+            "native_dpi_y": int(image.vert_dpi),
+            "effective_dpi": round(min(effective), 2) if effective else None,
+        }
+    except (ValueError, TypeError, AttributeError, ZeroDivisionError):
+        return {"pixel_width": None, "pixel_height": None, "native_dpi_x": None, "native_dpi_y": None, "effective_dpi": None}
 
 
 def _has_local(element: Any, local_name: str) -> bool:
@@ -206,11 +242,11 @@ def _json_value(value: Any) -> int | str | None:
         return str(value)
 
 
-def _paragraph_outline_level(paragraph) -> int | None:
+def _paragraph_outline_level(paragraph, paragraph_style=None) -> int | None:
     direct = _xml_level(getattr(paragraph._p, "pPr", None), "outlineLvl")
     if direct is not None:
         return direct if 0 <= direct <= 8 else None
-    current = paragraph.style
+    current = paragraph_style if paragraph_style is not None else paragraph.style
     seen: set[str] = set()
     while current is not None:
         style_id = str(getattr(current, "style_id", "") or id(current))
@@ -224,11 +260,11 @@ def _paragraph_outline_level(paragraph) -> int | None:
     return None
 
 
-def _paragraph_numbering_level(paragraph) -> int | None:
+def _paragraph_numbering_level(paragraph, paragraph_style=None) -> int | None:
     direct = _xml_level(getattr(paragraph._p, "pPr", None), "ilvl", container="numPr")
     if direct is not None:
         return direct
-    current = paragraph.style
+    current = paragraph_style if paragraph_style is not None else paragraph.style
     seen: set[str] = set()
     while current is not None:
         style_id = str(getattr(current, "style_id", "") or id(current))
@@ -242,11 +278,11 @@ def _paragraph_numbering_level(paragraph) -> int | None:
     return None
 
 
-def _effective_run_font_value(run, paragraph, document: DocumentObject, attribute: str) -> Any:
+def _effective_run_font_value(run, paragraph_style, document: DocumentObject, attribute: str, *, run_style=None) -> Any:
     direct = getattr(run.font, attribute)
     if direct is not None:
         return direct
-    for style in (_style_chain(getattr(run, "style", None)), _style_chain(paragraph.style)):
+    for style in (_style_chain(run_style), _style_chain(paragraph_style)):
         for current in style:
             value = getattr(current.font, attribute)
             if value is not None:
@@ -254,11 +290,11 @@ def _effective_run_font_value(run, paragraph, document: DocumentObject, attribut
     return _doc_default_run_value(document, attribute)
 
 
-def _effective_paragraph_alignment(paragraph) -> Any:
+def _effective_paragraph_alignment(paragraph, paragraph_style=None) -> Any:
     direct = paragraph.paragraph_format.alignment
     if direct is not None:
         return direct
-    for style in _style_chain(paragraph.style):
+    for style in _style_chain(paragraph_style if paragraph_style is not None else paragraph.style):
         value = style.paragraph_format.alignment
         if value is not None:
             return value

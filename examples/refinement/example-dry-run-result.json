@@ -1,0 +1,15 @@
+{
+  "schema_version": "run-result-v3",
+  "status": "review_required",
+  "mode": "dry_run",
+  "output_docx": null,
+  "required_review_count": 2,
+  "failed_operation_count": 0,
+  "content_integrity": "not_applicable",
+  "performance": {
+    "resolver_ms": 1.38,
+    "tree_ms": 0.152,
+    "refinement_plan_ms": 1.291
+  },
+  "note": "Representative redacted output; actual runs include absolute artifact paths and provenance hashes."
+}

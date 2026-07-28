@@ -1,0 +1,36 @@
+{
+  "schema_version": "refinement-performance-baseline-v1",
+  "environment": {
+    "platform": "Windows-10-10.0.26200-SP0",
+    "python": "3.11.5",
+    "measurement": "tracemalloc peak covers Python-managed allocations"
+  },
+  "record": {
+    "page_blocks": 1000,
+    "visible_chars": 2108831,
+    "file_bytes": 50518,
+    "status": "review_required",
+    "total_ms": 54448.899,
+    "peak_python_memory_mib": 126.552,
+    "intent_count": 60,
+    "review_count": 41,
+    "operation_count": 2251,
+    "failed_operation_count": 0,
+    "prepare_metrics": {
+      "extract_ms": 10860.708,
+      "feature_ms": 55.823,
+      "native_inventory_ms": 826.004,
+      "rules_ms": 363.926,
+      "schema_version": "performance-timings-v1"
+    },
+    "performance": {
+      "resolver_ms": 556.212,
+      "tree_ms": 65.998,
+      "refinement_plan_ms": 6552.622,
+      "render_tree_ms": 135.478,
+      "docx_compile_ms": 19013.669,
+      "field_finalize_ms": 0.112
+    },
+    "content_integrity": "passed"
+  }
+}

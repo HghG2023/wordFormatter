@@ -17,6 +17,7 @@ class TemplateProfile:
     toc: Dict[str, Any] = field(default_factory=dict)
     header_footer: Dict[str, Any] = field(default_factory=dict)
     validation_rules: Dict[str, Any] = field(default_factory=dict)
+    refinement: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -32,6 +33,7 @@ class TemplateProfile:
             toc=data.get("toc", {}),
             header_footer=data.get("header_footer", {}),
             validation_rules=data.get("validation_rules", {}),
+            refinement=data.get("refinement", {}),
         )
 
     def style_for(self, logical_key: str) -> str | None:

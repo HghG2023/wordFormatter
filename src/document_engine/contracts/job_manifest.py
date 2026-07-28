@@ -26,6 +26,7 @@ class EngineConfig:
     template_hash: str = ""
     schema_versions: Dict[str, str] = field(default_factory=dict)
     engine_version: str = field(default_factory=lambda: __version__)
+    refinement: Dict[str, Any] = field(default_factory=dict)
 
     def validate(self) -> None:
         if self.recognition_mode not in {"hybrid-strict", "hybrid-permissive", "rules-only", "external-file"}:
@@ -40,6 +41,9 @@ class EngineConfig:
             raise ValueError("The first enterprise delivery requires preserve_text=true.")
         if self.rewrite_numbering:
             raise ValueError("Numbering rewrite is outside the enabled first-delivery path.")
+        from document_engine.refinement.config import resolve_refinement_config
+
+        self.refinement = resolve_refinement_config(explicit=self.refinement or None).to_dict()
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

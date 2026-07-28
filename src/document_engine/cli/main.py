@@ -37,6 +37,7 @@ from document_engine.recognition.providers.openai_compatible_provider import (
     normalize_provider_type,
 )
 from document_engine.recognition.providers.rule_only import RuleOnlyDecisionProvider
+from document_engine.refinement.config import RefinementConfig
 
 
 def process_one(
@@ -264,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if result["valid"] else 4
     if args.command == "compile":
         result = compile_workspace(args.workspace, decision_response_path=args.decision_response)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        _print_result(result, machine=True)
         return _exit_code(result.get("status"))
     if args.command in {"prepare", "process"}:
         config = _config_from_args(args)
@@ -295,7 +296,13 @@ def main(argv: list[str] | None = None) -> int:
                 provider_config=provider_config,
                 decision_response_path=args.decision_response,
             )
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if args.review_report:
+            source_report = Path(str(result.get("artifacts", {}).get("review_report_html", "")))
+            if source_report.exists():
+                target_report = Path(args.review_report)
+                target_report.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source_report, target_report)
+        _print_result(result, machine=bool(args.json))
         return _exit_code(result.get("status"))
     parser.print_help()
     return 2
@@ -327,6 +334,14 @@ def _add_common_process_arguments(command: argparse.ArgumentParser) -> None:
     command.add_argument("--caption-binding-threshold", type=float, default=0.72)
     command.add_argument("--review-threshold", type=float, default=0.70)
     command.add_argument("--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR"], default="INFO")
+    command.add_argument("--refinement-enabled", action=argparse.BooleanOptionalAction, default=None)
+    command.add_argument("--refinement-profile", help="UTF-8 YAML/JSON refinement profile.")
+    command.add_argument("--refinement-mode", choices=["apply", "dry-run", "audit-only"], default=None)
+    command.add_argument("--field-update-backend", choices=["auto", "word-com", "libreoffice", "update-on-open", "none"], default=None)
+    command.add_argument("--require-fresh-fields", action=argparse.BooleanOptionalAction, default=None)
+    command.add_argument("--render-pdf", action=argparse.BooleanOptionalAction, default=None)
+    command.add_argument("--review-report", help="Optional copy destination for the local HTML review report.")
+    command.add_argument("--json", action="store_true", help="Emit the full machine-readable result JSON.")
 
 
 def _config_from_args(args: argparse.Namespace) -> EngineConfig:
@@ -346,6 +361,22 @@ def _config_from_args(args: argparse.Namespace) -> EngineConfig:
         provider_type = "external-file"
     elif not provider_type:
         provider_type = "openai"
+    refinement_payload: Dict[str, Any] = {}
+    if args.refinement_profile:
+        refinement_payload = RefinementConfig.load(args.refinement_profile, strict=True if args.strict else None).to_dict()
+    if args.refinement_enabled is not None:
+        refinement_payload["enabled"] = bool(args.refinement_enabled)
+    elif args.refinement_profile:
+        refinement_payload["enabled"] = True
+    if args.refinement_mode:
+        refinement_payload["mode"] = str(args.refinement_mode).replace("-", "_")
+    if args.field_update_backend:
+        refinement_payload.setdefault("field_update", {})["backend"] = str(args.field_update_backend).replace("-", "_")
+    if args.require_fresh_fields is not None:
+        refinement_payload.setdefault("field_update", {})["require_fresh_results"] = bool(args.require_fresh_fields)
+    if args.render_pdf is not None:
+        refinement_payload.setdefault("field_update", {})["export_pdf"] = bool(args.render_pdf)
+        refinement_payload.setdefault("quality", {})["render_pdf"] = bool(args.render_pdf)
     return EngineConfig(
         recognition_mode=recognition_mode,
         provider_type=provider_type,
@@ -356,6 +387,7 @@ def _config_from_args(args: argparse.Namespace) -> EngineConfig:
         style_conflict_policy=args.style_conflict_policy,
         caption_binding_threshold=args.caption_binding_threshold,
         review_threshold=args.review_threshold,
+        refinement=refinement_payload,
     )
 
 
@@ -380,6 +412,18 @@ def _load_provider_config(path: str | None) -> Dict[str, Any]:
 
 def _exit_code(status: str | None) -> int:
     return {"passed": 0, "prepared": 0, "review_required": 3, "blocked": 4, "failed": 1}.get(str(status), 1)
+
+
+def _print_result(result: Dict[str, Any], *, machine: bool) -> None:
+    if machine:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    print(f"status: {result.get('status', 'unknown')}")
+    if result.get("output_docx"):
+        print(f"output: {result['output_docx']}")
+    print(f"reviews: {result.get('required_review_count', 0)}")
+    if result.get("error"):
+        print(f"error: {result['error'].get('code', 'ERROR')} - {result['error'].get('message', '')}")
 
 
 def _copy_delivery(styled_docx: Path, delivery: Path, source: Path) -> Path:

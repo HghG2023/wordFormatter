@@ -21,7 +21,7 @@ def to_json_file(data: Any, path: str | Path) -> Path:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.name}.writing")
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=_default), encoding="utf-8")
+    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True, default=_default), encoding="utf-8")
     os.replace(temporary, target)
     return target
 

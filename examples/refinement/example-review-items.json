@@ -1,0 +1,33 @@
+{
+  "schema_version": "review-items-v1",
+  "source_sha256": "sha256:<redacted>",
+  "tree_hash": "sha256:<redacted>",
+  "template_hash": "sha256:<redacted>",
+  "config_hash": "sha256:<redacted>",
+  "items": [
+    {
+      "review_id": "review_<deterministic-id>",
+      "code": "manual_heading_number_preserved",
+      "severity": "review",
+      "plugin": "heading_numbering",
+      "source_ids": ["src_000003"],
+      "target_object_id": "heading:src_000003",
+      "rule_id": "heading_numbering.manual_heading_number_preserved.v1",
+      "blocking": false,
+      "message": "The heading contains a manual number; it was preserved because safe span removal requires an explicit policy proof.",
+      "details": {}
+    },
+    {
+      "review_id": "review_<deterministic-id>",
+      "code": "toc_anchor_not_unique",
+      "severity": "review",
+      "plugin": "toc",
+      "source_ids": [],
+      "target_object_id": "",
+      "rule_id": "toc.toc_anchor_not_unique.v1",
+      "blocking": false,
+      "message": "TOC insertion was skipped because no unique, policy-approved insertion anchor exists.",
+      "details": {"candidate_count": 0}
+    }
+  ]
+}

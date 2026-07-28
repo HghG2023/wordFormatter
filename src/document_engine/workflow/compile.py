@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import time
+import os
+import platform
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict
 
@@ -24,6 +26,8 @@ from document_engine.tree.serializer import save_document_tree
 from document_engine.tree.validator import validate_document_tree
 from document_engine.utils.errors import DocumentEngineError, TemplateBindingError
 from document_engine.utils.json_io import from_json_file, to_json_file
+from document_engine.refinement.config import RefinementConfig
+from document_engine.utils.hashing import canonical_hash
 
 
 def compile_workspace(
@@ -134,6 +138,101 @@ def compile_workspace(
         )
 
         bundle = _load_template_snapshot(root, manifest)
+        refinement_config = RefinementConfig.from_dict(manifest.config.refinement)
+        from document_engine.refinement.contracts import NativeWordInventory, RefinementPlan
+
+        inventory_payload = from_json_file(_artifact(root, artifacts, "native_word_inventory"))
+        inventory = NativeWordInventory.from_dict(inventory_payload)
+        tree_hash = canonical_hash(tree.to_dict())
+        inventory.tree_hash = tree_hash
+        inventory.template_hash = manifest.config.template_hash
+        inventory.config_hash = canonical_hash(manifest.config.to_dict())
+        inventory.template_version = bundle.profile.version
+        to_json_file(inventory.to_dict(), _artifact(root, artifacts, "native_word_inventory"))
+        object_registry = None
+        registry_payload: Dict[str, Any] = {"schema_version": "object-registry-v1", "objects": {}, "by_node": {}, "by_source": {}}
+        if refinement_config.enabled:
+            from document_engine.refinement.object_identity import ObjectRegistry
+
+            object_registry = ObjectRegistry.build(tree, inventory)
+            registry_payload = object_registry.to_dict()
+        registry_payload.update({
+            "source_sha256": raw_document.source_sha256,
+            "tree_hash": tree_hash,
+            "template_hash": manifest.config.template_hash,
+            "config_hash": inventory.config_hash,
+        })
+        to_json_file(registry_payload, _artifact(root, artifacts, "object_registry"))
+        started = time.perf_counter()
+        if refinement_config.enabled:
+            from document_engine.refinement.context import RefinementContext
+            from document_engine.refinement.orchestrator import RefinementOrchestrator
+
+            rule_evidence = from_json_file(_artifact(root, artifacts, "rule_evidence"))
+            refinement_context = RefinementContext(
+                raw_document=raw_document,
+                document_tree=tree,
+                inventory=inventory,
+                object_registry=object_registry,
+                config=refinement_config,
+                resolved_decisions=resolved,
+                rule_evidence=rule_evidence,
+                source_sha256=raw_document.source_sha256,
+                tree_hash=tree_hash,
+                template_hash=manifest.config.template_hash,
+                config_hash=inventory.config_hash,
+                template_version=bundle.profile.version,
+            )
+            refinement_plan = RefinementOrchestrator().plan(refinement_context)
+        else:
+            refinement_plan = RefinementPlan(
+                source_sha256=raw_document.source_sha256,
+                tree_hash=tree_hash,
+                template_hash=manifest.config.template_hash,
+                config_hash=inventory.config_hash,
+                tool_version=inventory.tool_version,
+                template_version=bundle.profile.version,
+                execution_environment={"platform": platform.system(), "python": platform.python_version()},
+                status="disabled",
+            )
+        timings["refinement_plan_ms"] = _elapsed_ms(started)
+        to_json_file(refinement_plan.to_dict(), _artifact(root, artifacts, "document_refinement_plan"))
+        plan_issues = refinement_plan.validate()
+        refinement_validation = {
+            "schema_version": "refinement-validation-report-v1",
+            "source_sha256": refinement_plan.source_sha256,
+            "tree_hash": refinement_plan.tree_hash,
+            "template_hash": refinement_plan.template_hash,
+            "config_hash": refinement_plan.config_hash,
+            "status": "failed" if plan_issues or refinement_plan.status == "blocked" else ("review_required" if refinement_plan.review_items else "passed"),
+            "intent_count": len(refinement_plan.intents),
+            "review_count": len(refinement_plan.review_items),
+            "issues": plan_issues,
+        }
+        _stamp_report(refinement_validation, refinement_plan)
+        to_json_file(refinement_validation, _artifact(root, artifacts, "refinement_validation_report"))
+        _write_review_artifacts(root, artifacts, refinement_plan)
+        audit_log.append({
+            "stage": "refinement_plan",
+            "status": refinement_plan.status,
+            "artifact": artifacts["document_refinement_plan"],
+            "intent_count": len(refinement_plan.intents),
+            "review_count": len(refinement_plan.review_items),
+            "duration_ms": timings["refinement_plan_ms"],
+        })
+        if refinement_plan.status == "blocked":
+            raise DocumentEngineError(
+                "Refinement planning was blocked by structural risk or contract validation.",
+                code="REFINEMENT_PLAN_BLOCKED",
+                category="refinement",
+                details={"review_items": [item.to_dict() for item in refinement_plan.review_items]},
+            )
+        if refinement_config.enabled and refinement_config.mode in {"dry_run", "audit_only"}:
+            result = _refinement_only_result(root, artifacts, refinement_plan, refinement_config, timings)
+            audit_log.append({"stage": "workflow", "status": result["status"], "mode": refinement_config.mode})
+            to_json_file({"schema_version": "audit-log-v3", "job_id": manifest.job_id, "document_id": manifest.document_id, "entries": audit_log}, _artifact(root, artifacts, "audit_log"))
+            to_json_file(result, _artifact(root, artifacts, "run_result"))
+            return result
         catalog = StyleCatalog.from_dict(from_json_file(_artifact(root, artifacts, "style_catalog")))
         style_bindings = StyleBindingResolver().resolve(
             tree,
@@ -141,6 +240,7 @@ def compile_workspace(
             catalog,
             anchor_mapping=bundle.anchor_mapping,
             strict=False,
+            required_roles=refinement_plan.required_semantic_roles,
         )
         to_json_file(style_bindings, _artifact(root, artifacts, "style_bindings"))
         if style_bindings.get("status") != "valid":
@@ -167,6 +267,12 @@ def compile_workspace(
             rewrite_numbering=manifest.config.rewrite_numbering,
             direct_formatting_policy=manifest.config.direct_formatting_policy,
         )
+        if refinement_config.enabled:
+            from document_engine.refinement.plan_compiler import RefinementPlanCompiler
+
+            render_tree = RefinementPlanCompiler().compile(render_tree, refinement_plan)
+        else:
+            render_tree.refinement = {"schema_version": refinement_plan.schema_version, "status": "disabled", "intent_count": 0, "operation_count": 0}
         timings["render_tree_ms"] = _elapsed_ms(started)
         capability_report = render_tree.config.get("capability_report", {})
         unsupported_features = capability_report.get("unsupported_requested_features", [])
@@ -194,30 +300,71 @@ def compile_workspace(
         )
 
         started = time.perf_counter()
+        styled_target = _artifact(root, artifacts, "styled_docx")
+        compilation_target = styled_target.with_name(f".{styled_target.name}.refinement.docx") if refinement_config.enabled else styled_target
         render_report = DocxInPlaceCompiler().compile(
             render_tree,
             raw_document,
             _safe_workspace_path(root, manifest.input_path),
-            _artifact(root, artifacts, "styled_docx"),
+            compilation_target,
             template_bundle=bundle,
             style_bindings=style_bindings,
             style_conflict_policy=manifest.config.style_conflict_policy,
+            refinement_plan=refinement_plan if refinement_config.enabled else None,
+            retain_failure_snapshot=bool(refinement_config.retain_failure_snapshot),
         )
         timings["docx_compile_ms"] = _elapsed_ms(started)
+        _stamp_report(render_report, refinement_plan)
         to_json_file(render_report, _artifact(root, artifacts, "render_report"))
+        to_json_file(render_report, _artifact(root, artifacts, "render_execution_report"))
         to_json_file(render_report.get("style_import", {}), _artifact(root, artifacts, "style_import_report"))
         integrity = render_report.get("content_integrity", {})
-        to_json_file(integrity, _artifact(root, artifacts, "content_integrity_report"))
         audit_log.append(
             {
                 "stage": "render",
                 "status": render_report.get("status"),
-                "artifact": artifacts["styled_docx"],
+                "artifact": str(compilation_target.name),
                 "duration_ms": timings["docx_compile_ms"],
             }
         )
 
-        quality_report = QualityChecker().check(tree, render_tree, bundle.profile, resolved, render_report)
+        field_update_report = _skipped_field_report(refinement_plan)
+        field_validation_report = _skipped_report("field-validation-report-v1")
+        layout_validation_report = _skipped_report("layout-validation-report-v1")
+        visual_regression_report = _skipped_report("visual-regression-report-v1")
+        if refinement_config.enabled and render_report.get("status") != "blocked" and compilation_target.exists():
+            from document_engine.quality.field_validation import validate_fields
+            from document_engine.quality.layout_validation import validate_layout
+            from document_engine.quality.refinement_integrity import compare_refinement_integrity
+            from document_engine.quality.visual_regression import compare_pdf
+            from document_engine.renderer.finalizers import finalize_fields
+
+            started = time.perf_counter()
+            field_update_report = finalize_fields(compilation_target, refinement_config.field_update, refinement_plan)
+            timings["field_finalize_ms"] = _elapsed_ms(started)
+            integrity = compare_refinement_integrity(_safe_workspace_path(root, manifest.input_path), compilation_target, refinement_plan)
+            field_validation_report = validate_fields(compilation_target, refinement_plan, field_update_report)
+            layout_validation_report = validate_layout(compilation_target, min_effective_dpi=int(refinement_config.image.get("min_effective_dpi", 150)))
+            pdf_path = field_update_report.get("pdf_path")
+            visual_regression_report = compare_pdf(pdf_path) if refinement_config.quality.get("visual_regression", False) else _skipped_report("visual-regression-report-v1", "Visual regression is disabled by configuration.")
+        for report in (field_update_report, field_validation_report, layout_validation_report, visual_regression_report, integrity):
+            _stamp_report(report, refinement_plan)
+        to_json_file(field_update_report, _artifact(root, artifacts, "field_update_report"))
+        to_json_file(field_validation_report, _artifact(root, artifacts, "field_validation_report"))
+        to_json_file(layout_validation_report, _artifact(root, artifacts, "layout_validation_report"))
+        to_json_file(visual_regression_report, _artifact(root, artifacts, "visual_regression_report"))
+        to_json_file(integrity, _artifact(root, artifacts, "structural_integrity_report"))
+        to_json_file(integrity, _artifact(root, artifacts, "content_integrity_report"))
+
+        quality_report = QualityChecker().check(tree, render_tree, bundle.profile, resolved, {**render_report, "content_integrity": integrity})
+        _merge_refinement_quality(
+            quality_report,
+            refinement_plan,
+            field_update_report,
+            field_validation_report,
+            layout_validation_report,
+            visual_regression_report,
+        )
         if resolved.get("required_review_count", 0):
             quality_report["status"] = "review_required" if quality_report["status"] == "passed" else quality_report["status"]
             quality_report["metrics"]["required_review_count"] = resolved["required_review_count"]
@@ -226,6 +373,14 @@ def compile_workspace(
             _artifact(root, artifacts, "quality_report"),
             _artifact(root, artifacts, "quality_report_html"),
         )
+        if refinement_config.enabled:
+            if quality_report["status"] != "blocked" and render_report.get("status") != "blocked" and field_update_report.get("status") != "failed" and compilation_target.exists():
+                os.replace(compilation_target, styled_target)
+                render_report["output_docx"] = str(styled_target)
+                to_json_file(render_report, _artifact(root, artifacts, "render_report"))
+                to_json_file(render_report, _artifact(root, artifacts, "render_execution_report"))
+            else:
+                compilation_target.unlink(missing_ok=True)
         audit_log.append(
             {
                 "stage": "quality",
@@ -259,6 +414,13 @@ def compile_workspace(
             bundle=bundle,
             capability_report=capability_report,
         )
+        result["required_review_count"] = int(resolved.get("required_review_count", 0)) + len(refinement_plan.review_items)
+        result["refinement"] = {
+            "status": refinement_plan.status,
+            "intent_count": len(refinement_plan.intents),
+            "review_count": len(refinement_plan.review_items),
+            "field_freshness": field_update_report.get("freshness", "skipped"),
+        }
         audit_log.append({"stage": "workflow", "status": status, "output": artifacts["styled_docx"]})
     except DocumentEngineError as exc:
         audit_log.append({"stage": "compile", "status": "blocked", **exc.to_dict()})
@@ -332,7 +494,7 @@ def _run_result(
     return {
         "schema_version": "run-result-v2",
         "status": status,
-        "output_docx": str(_artifact(root, artifacts, "styled_docx")),
+        "output_docx": str(_artifact(root, artifacts, "styled_docx")) if _artifact(root, artifacts, "styled_docx").exists() else None,
         "required_review_count": int(resolved.get("required_review_count", 0)),
         "failed_operation_count": int(render_report.get("failed_operations", 0)),
         "content_integrity": integrity.get("status", "failed"),
@@ -402,3 +564,191 @@ def _existing_audit_entries(path: Path) -> list[Dict[str, Any]]:
         return [dict(item) for item in payload.get("entries", [])]
     except (OSError, ValueError, TypeError):
         return []
+
+
+def _write_review_artifacts(root: Path, artifacts: Dict[str, str], plan) -> None:
+    from document_engine.quality.review_report import write_review_report
+
+    payload = {
+        "schema_version": "review-items-v1",
+        "source_sha256": plan.source_sha256,
+        "tree_hash": plan.tree_hash,
+        "template_hash": plan.template_hash,
+        "config_hash": plan.config_hash,
+        "tool_version": plan.tool_version,
+        "rule_version": plan.rule_version,
+        "template_version": plan.template_version,
+        "execution_environment": plan.execution_environment,
+        "items": [item.to_dict() for item in plan.review_items],
+    }
+    to_json_file(payload, _artifact(root, artifacts, "review_items"))
+    write_review_report(payload["items"], _artifact(root, artifacts, "review_report_html"))
+
+
+def _refinement_only_result(root: Path, artifacts: Dict[str, str], plan, config: RefinementConfig, timings: Dict[str, float]) -> Dict[str, Any]:
+    field_report = _skipped_field_report(plan, f"Refinement mode is {config.mode}; no DOCX was modified.")
+    structural = _skipped_report("structural-integrity-report-v1", f"Refinement mode is {config.mode}; apply-time comparison was not run.", plan)
+    layout = _skipped_report("layout-validation-report-v1", f"Refinement mode is {config.mode}; apply-time layout checks were not run.", plan)
+    if config.mode == "audit_only":
+        from document_engine.quality.layout_validation import validate_layout
+
+        from document_engine.quality.content_integrity import validate_docx_package
+
+        source = root / "input.docx"
+        package = validate_docx_package(source)
+        structural = {
+            **_skipped_report("structural-integrity-report-v1", "Audit-only package and relationship validation completed.", plan),
+            "status": package["status"],
+            "package_validation": package,
+            "issues": package["issues"],
+        }
+        layout = validate_layout(source, min_effective_dpi=int(config.image.get("min_effective_dpi", 150)))
+        _stamp_report(layout, plan)
+    visual = _skipped_report("visual-regression-report-v1", f"Refinement mode is {config.mode}; no PDF was generated.", plan)
+    for key, value in (
+        ("field_update_report", field_report),
+        ("field_validation_report", _skipped_report("field-validation-report-v1", "No fields were written.", plan)),
+        ("structural_integrity_report", structural),
+        ("content_integrity_report", structural),
+        ("layout_validation_report", layout),
+        ("visual_regression_report", visual),
+        ("render_execution_report", _skipped_report("render-execution-report-v1", "No render operations were executed.", plan)),
+        ("render_report", _skipped_report("render-execution-report-v1", "No render operations were executed.", plan)),
+    ):
+        to_json_file(value, _artifact(root, artifacts, key))
+    status = "review_required" if plan.review_items else "passed"
+    if structural.get("status") == "failed" or layout.get("status") == "failed":
+        status = "blocked"
+    quality = {
+        "schema_version": "quality-report-v2",
+        "status": status,
+        "blocking_issue_count": int(status == "blocked"),
+        "issue_count": len(plan.review_items) + len(structural.get("issues", [])) + len(layout.get("issues", [])),
+        "issues": [
+            {
+                "issue_id": f"Q{index:04d}",
+                "severity": item.severity,
+                "node_id": None,
+                "source_ref": item.source_ids[0] if item.source_ids else None,
+                "message": item.message,
+                "suggestion": "Review the refinement sidecar.",
+                "blocking": item.blocking,
+            }
+            for index, item in enumerate(plan.review_items, start=1)
+        ],
+        "metrics": {"refinement_intents": len(plan.intents), "refinement_reviews": len(plan.review_items), "mode": config.mode},
+    }
+    _stamp_report(quality, plan)
+    write_quality_report(quality, _artifact(root, artifacts, "quality_report"), _artifact(root, artifacts, "quality_report_html"))
+    return {
+        "schema_version": "run-result-v3",
+        "status": status,
+        "mode": config.mode,
+        "output_docx": None,
+        "required_review_count": len(plan.review_items),
+        "failed_operation_count": 0,
+        "content_integrity": "not_applicable",
+        "template_validation": "not_run",
+        "performance": timings,
+        "artifacts": {key: str(root / value) for key, value in artifacts.items()},
+    }
+
+
+def _skipped_field_report(plan, reason: str = "Refinement is disabled.") -> Dict[str, Any]:
+    payload = _skipped_report("field-update-report-v1", reason, plan)
+    payload.update({
+        "backend": "none",
+        "selected_backend": "none",
+        "freshness": "skipped",
+        "available": True,
+        "require_fresh_results": False,
+    })
+    return payload
+
+
+def _skipped_report(schema_version: str, reason: str = "Not requested.", plan=None) -> Dict[str, Any]:
+    payload = {"schema_version": schema_version, "status": "skipped", "reason": reason, "issues": []}
+    if plan is not None:
+        payload.update({
+            "source_sha256": plan.source_sha256,
+            "tree_hash": plan.tree_hash,
+            "template_hash": plan.template_hash,
+            "config_hash": plan.config_hash,
+            "tool_version": plan.tool_version,
+            "rule_version": plan.rule_version,
+            "template_version": plan.template_version,
+            "execution_environment": plan.execution_environment,
+        })
+    return payload
+
+
+def _merge_refinement_quality(
+    quality_report: Dict[str, Any],
+    plan,
+    field_update_report: Dict[str, Any],
+    field_validation_report: Dict[str, Any],
+    layout_validation_report: Dict[str, Any],
+    visual_regression_report: Dict[str, Any],
+) -> None:
+    issues = quality_report.setdefault("issues", [])
+    counter = len(issues) + 1
+
+    def add(severity: str, code: str, message: str, *, blocking: bool, metadata: Dict[str, Any] | None = None) -> None:
+        nonlocal counter
+        issues.append({
+            "issue_id": f"Q{counter:04d}",
+            "severity": severity,
+            "node_id": None,
+            "source_ref": None,
+            "message": message,
+            "suggestion": "Inspect the refinement review and sidecar evidence.",
+            "blocking": blocking,
+            "metadata": {"code": code, **(metadata or {})},
+        })
+        counter += 1
+
+    for item in plan.review_items:
+        add(item.severity, item.code, item.message, blocking=item.blocking, metadata={"review_id": item.review_id, "plugin": item.plugin, "source_ids": item.source_ids})
+    if field_update_report.get("status") == "failed":
+        add("error", "field_update_failed", "The selected field finalizer did not satisfy the configured freshness policy.", blocking=True, metadata={"field_update": field_update_report.get("error")})
+    for report_name, report in (
+        ("field", field_validation_report),
+        ("layout", layout_validation_report),
+        ("visual", visual_regression_report),
+    ):
+        for item in report.get("issues", []):
+            add(str(item.get("severity", "error" if item.get("blocking") else "warning")), str(item.get("code", f"{report_name}_validation_issue")), f"{report_name.title()} validation: {item.get('code', 'issue')}", blocking=bool(item.get("blocking", False)), metadata={"validation_issue": item})
+    blocking_count = sum(1 for item in issues if item.get("blocking"))
+    quality_report["blocking_issue_count"] = blocking_count
+    quality_report["issue_count"] = len(issues)
+    quality_report["status"] = "blocked" if blocking_count else ("review_required" if issues else "passed")
+    quality_report["schema_version"] = "quality-report-v2"
+    quality_report.update({
+        "source_sha256": plan.source_sha256,
+        "tree_hash": plan.tree_hash,
+        "template_hash": plan.template_hash,
+        "config_hash": plan.config_hash,
+        "tool_version": plan.tool_version,
+        "rule_version": plan.rule_version,
+        "template_version": plan.template_version,
+        "execution_environment": plan.execution_environment,
+    })
+    quality_report.setdefault("metrics", {}).update({
+        "refinement_intents": len(plan.intents),
+        "refinement_reviews": len(plan.review_items),
+        "field_freshness": field_update_report.get("freshness", "skipped"),
+    })
+
+
+def _stamp_report(report: Dict[str, Any], plan) -> Dict[str, Any]:
+    report.update({
+        "source_sha256": plan.source_sha256,
+        "tree_hash": plan.tree_hash,
+        "template_hash": plan.template_hash,
+        "config_hash": plan.config_hash,
+        "tool_version": plan.tool_version,
+        "rule_version": plan.rule_version,
+        "template_version": plan.template_version,
+        "execution_environment": plan.execution_environment,
+    })
+    return report

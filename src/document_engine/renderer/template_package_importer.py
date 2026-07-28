@@ -168,7 +168,7 @@ def _apply_authority(target: Dict[str, bytes], template: Dict[str, bytes]) -> Di
         child.set(f"{{{R_NS}}}id", reference_id_map[source_rid])
 
     for target_section in target_sections:
-        replacement = copy.deepcopy(authoritative_section)
+        replacement = _merge_section_authority(authoritative_section, target_section)
         parent = target_section.getparent()
         parent.replace(target_section, replacement)
 
@@ -185,6 +185,34 @@ def _apply_authority(target: Dict[str, bytes], template: Dict[str, bytes]) -> Di
         "synchronized_settings": synchronized_settings,
         "copied_header_footer_parts": header_footer_parts,
     }
+
+
+def _merge_section_authority(authoritative: Any, target: Any) -> Any:
+    """Import template furniture without erasing planned section semantics."""
+
+    replacement = copy.deepcopy(authoritative)
+    structural_overrides: list[Any] = []
+    for child in target:
+        local = etree.QName(child).localname
+        if local in {"pgNumType", "type"}:
+            structural_overrides.append(copy.deepcopy(child))
+        elif local == "pgSz" and _attr_local(child, "orient") == "landscape":
+            structural_overrides.append(copy.deepcopy(child))
+    for override in structural_overrides:
+        local = etree.QName(override).localname
+        existing = next((child for child in replacement if etree.QName(child).localname == local), None)
+        if existing is None:
+            replacement.append(override)
+        else:
+            replacement.replace(existing, override)
+    return replacement
+
+
+def _attr_local(element: Any, name: str) -> str | None:
+    for key, value in element.attrib.items():
+        if etree.QName(key).localname == name:
+            return str(value)
+    return None
 
 
 def _synchronize_template_settings(target: Dict[str, bytes], template: Dict[str, bytes]) -> list[str]:
