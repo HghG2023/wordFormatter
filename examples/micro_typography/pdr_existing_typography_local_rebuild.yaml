@@ -1,0 +1,52 @@
+# The supplied PDR document is already fully styled. This actual-test profile
+# retains all existing character fonts and only applies proven-safe local text
+# cleanup; language/script analysis and policy traces are still emitted.
+schema_version: wordformatter-refinement-v2
+micro_typography:
+  enabled: true
+  mode: apply
+  safety_level: conservative
+  preserve_business_content: true
+  require_exact_change_manifest: true
+  max_layout_iterations: 2
+  render_validation: word
+  emit_language_report: true
+  emit_cleanup_report: true
+  language_profiles:
+    zh_hans:
+      scripts: []
+      fonts:
+        eastAsia: ""
+      lang:
+        eastAsia: ""
+    latin_default:
+      scripts: []
+      fonts:
+        ascii: ""
+        hAnsi: ""
+      lang:
+        val: ""
+  cleanup:
+    blank_paragraphs:
+      # The first real-document candidate proved these apparently redundant
+      # blank paragraphs influence table/section pagination across 35 pages.
+      # The Word visual gate therefore overrides auto-delete for this document.
+      enabled: false
+      action: delete_only_when_proven_safe
+      consolidate_consecutive: true
+      preserve_single_between_structural_blocks: true
+      convert_visual_spacing_to_paragraph_spacing: false
+    spaces:
+      enabled: true
+      trim_cjk_leading_trailing: true
+      collapse_redundant_normal_spaces: true
+      remove_space_before_cjk_closing_punctuation: true
+      remove_space_after_cjk_opening_punctuation: true
+      protect_nbsp: true
+      protect_code_and_paths: true
+      protect_english_word_boundaries: true
+      protect_number_unit_policy: true
+    tabs:
+      enabled: false
+      remove_only_when_used_as_redundant_spacing: true
+      preserve_list_and_alignment_tabs: true

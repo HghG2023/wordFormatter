@@ -139,7 +139,9 @@ class RefinementOrchestrator:
 
 def _assign_intent_ids(plan: RefinementPlan, plugins: dict[str, RefinementPlugin]) -> None:
     by_plugin: dict[str, list] = {}
+    id_mapping: dict[str, str] = {}
     for intent in plan.intents:
+        original_id = intent.intent_id
         fingerprint = canonical_hash({
             "plugin": intent.plugin,
             "action": intent.action,
@@ -150,6 +152,8 @@ def _assign_intent_ids(plan: RefinementPlan, plugins: dict[str, RefinementPlugin
             "rule": intent.rule_id,
         })
         intent.intent_id = f"intent_{fingerprint.split(':', 1)[1][:20]}"
+        if original_id:
+            id_mapping[original_id] = intent.intent_id
         intent.idempotency_key = f"idem:{fingerprint.split(':', 1)[1]}"
         by_plugin.setdefault(intent.plugin, []).append(intent)
     for intent in plan.intents:
@@ -171,7 +175,8 @@ def _assign_intent_ids(plan: RefinementPlan, plugins: dict[str, RefinementPlugin
                     or bool(source_set & set(dependency.source_ids))
                 ]
             dependency_ids.extend(dependency.intent_id for dependency in related)
-        intent.depends_on = sorted(set(intent.depends_on + dependency_ids))
+        local_dependencies = [id_mapping.get(value, value) for value in intent.depends_on]
+        intent.depends_on = sorted(set(local_dependencies + dependency_ids))
 
 
 def _assign_review_ids(plan: RefinementPlan) -> RefinementPlan:

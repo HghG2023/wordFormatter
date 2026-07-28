@@ -167,6 +167,7 @@ def _prepare_document(
             "render_tree": "render-tree-v4",
             "native_word_inventory": native_inventory.schema_version,
             "document_refinement_plan": "document-refinement-plan-v1",
+            "micro_typography": "micro-typography-v2",
         }
     )
     effective.validate()
@@ -191,6 +192,18 @@ def _prepare_document(
     to_json_file(catalog.to_dict(), root / artifacts["style_catalog"])
     to_json_file(manifest.to_dict(), root / "job_manifest.json")
     to_json_file(manifest.to_dict(), root / artifacts["run_manifest"])
+    micro_enabled = bool(refinement_config.get("micro_typography", {}).get("enabled", False))
+    for key in (
+        "micro_typography_inventory", "language_span_report", "resolved_text_policies", "cleanup_findings",
+        "micro_typography_plan", "micro_typography_execution_report", "text_fidelity_report",
+        "cleanup_integrity_report", "layout_convergence_report", "micro_typography_review_items",
+    ):
+        to_json_file({
+            "schema_version": "micro-typography-v2",
+            "status": "pending" if micro_enabled else "disabled",
+            "source_sha256": raw_document.source_sha256,
+            "config_hash": config_hash,
+        }, root / artifacts[key])
     to_json_file({"schema_version": "performance-timings-v1", **timings}, root / "prepare_metrics.json")
     audit_entries = [
         {"stage": "workflow", "status": "started", "job_id": manifest.job_id, "document_id": manifest.document_id},
@@ -273,6 +286,16 @@ def _artifact_map() -> Dict[str, str]:
         "render_report": "render_report.json",
         "render_execution_report": "render_execution_report.json",
         "document_refinement_plan": "document_refinement_plan.json",
+        "micro_typography_inventory": "micro_typography_inventory.json",
+        "language_span_report": "language_span_report.json",
+        "resolved_text_policies": "resolved_text_policies.json",
+        "cleanup_findings": "cleanup_findings.json",
+        "micro_typography_plan": "micro_typography_plan.json",
+        "micro_typography_execution_report": "micro_typography_execution_report.json",
+        "text_fidelity_report": "text_fidelity_report.json",
+        "cleanup_integrity_report": "cleanup_integrity_report.json",
+        "layout_convergence_report": "layout_convergence_report.json",
+        "micro_typography_review_items": "micro_typography_review_items.json",
         "refinement_validation_report": "refinement_validation_report.json",
         "object_registry": "object_registry.json",
         "field_update_report": "field_update_report.json",

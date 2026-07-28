@@ -182,8 +182,13 @@ def compile_workspace(
                 template_hash=manifest.config.template_hash,
                 config_hash=inventory.config_hash,
                 template_version=bundle.profile.version,
+                source_path=str(_safe_workspace_path(root, manifest.input_path)),
             )
-            refinement_plan = RefinementOrchestrator().plan(refinement_context)
+            refinement_orchestrator = RefinementOrchestrator()
+            refinement_plan = refinement_orchestrator.plan(refinement_context)
+            micro_plugin = refinement_orchestrator.plugins.get("micro_typography")
+            if micro_plugin and getattr(micro_plugin, "last_analysis", None) is not None:
+                _write_micro_typography_sidecars(root, artifacts, micro_plugin.last_analysis, micro_plugin.last_plan)
         else:
             refinement_plan = RefinementPlan(
                 source_sha256=raw_document.source_sha256,
@@ -355,6 +360,11 @@ def compile_workspace(
         to_json_file(visual_regression_report, _artifact(root, artifacts, "visual_regression_report"))
         to_json_file(integrity, _artifact(root, artifacts, "structural_integrity_report"))
         to_json_file(integrity, _artifact(root, artifacts, "content_integrity_report"))
+        if refinement_config.plugin_enabled("micro_typography"):
+            _write_micro_typography_execution_sidecars(
+                root, artifacts, refinement_plan, render_report, integrity,
+                layout_validation_report, visual_regression_report, field_update_report,
+            )
 
         quality_report = QualityChecker().check(tree, render_tree, bundle.profile, resolved, {**render_report, "content_integrity": integrity})
         _merge_refinement_quality(
@@ -455,6 +465,91 @@ def _load_template_snapshot(root: Path, manifest: JobManifest) -> TemplateBundle
 
 def _artifact(root: Path, artifacts: Dict[str, str], key: str) -> Path:
     return _safe_workspace_path(root, artifacts[key])
+
+
+def _write_micro_typography_sidecars(root: Path, artifacts: Dict[str, str], analysis: Any, plan: Any) -> None:
+    to_json_file(analysis.to_dict(include_text=False), _artifact(root, artifacts, "micro_typography_inventory"))
+    to_json_file({
+        "schema_version": analysis.schema_version,
+        "source_sha256": analysis.source_sha256,
+        "config_hash": analysis.config_hash,
+        "spans": [span.to_dict() for paragraph in analysis.paragraphs for span in paragraph.language_spans],
+        "metrics": analysis.metrics,
+    }, _artifact(root, artifacts, "language_span_report"))
+    to_json_file({
+        "schema_version": analysis.schema_version,
+        "source_sha256": analysis.source_sha256,
+        "config_hash": analysis.config_hash,
+        "policies": [item.to_dict() for item in analysis.policies],
+    }, _artifact(root, artifacts, "resolved_text_policies"))
+    to_json_file({
+        "schema_version": analysis.schema_version,
+        "source_sha256": analysis.source_sha256,
+        "config_hash": analysis.config_hash,
+        "findings": [finding.to_dict() for paragraph in analysis.paragraphs for finding in paragraph.cleanup_findings],
+    }, _artifact(root, artifacts, "cleanup_findings"))
+    to_json_file(plan.to_dict(), _artifact(root, artifacts, "micro_typography_plan"))
+    to_json_file({
+        "schema_version": analysis.schema_version,
+        "source_sha256": analysis.source_sha256,
+        "items": plan.review_items,
+    }, _artifact(root, artifacts, "micro_typography_review_items"))
+
+
+def _write_micro_typography_execution_sidecars(
+    root: Path,
+    artifacts: Dict[str, str],
+    plan: Any,
+    render_report: Dict[str, Any],
+    integrity: Dict[str, Any],
+    layout_report: Dict[str, Any],
+    visual_report: Dict[str, Any],
+    field_report: Dict[str, Any],
+) -> None:
+    micro_ids = {intent.intent_id for intent in plan.intents if intent.plugin == "micro_typography"}
+    results = [item for item in render_report.get("operations", []) if item.get("origin_intent_id") in micro_ids]
+    execution_status = "blocked" if any(item.get("status") in {"failed", "blocked", "unsupported"} for item in results) else "passed"
+    to_json_file({
+        "schema_version": "micro-typography-execution-report-v2",
+        "status": execution_status,
+        "source_sha256": plan.source_sha256,
+        "tree_hash": plan.tree_hash,
+        "template_hash": plan.template_hash,
+        "config_hash": plan.config_hash,
+        "operation_count": len(results),
+        "results": results,
+    }, _artifact(root, artifacts, "micro_typography_execution_report"))
+    semantic = dict(integrity.get("semantic_business_text_hash", {}))
+    fidelity_passed = integrity.get("status") == "passed" and semantic.get("expected") == semantic.get("after")
+    to_json_file({
+        "schema_version": "text-fidelity-report-v2",
+        "status": "passed" if fidelity_passed else "failed",
+        "source_sha256": plan.source_sha256,
+        "business_content_invariant": semantic.get("expected") == semantic.get("after"),
+        "expected_business_content_hash": semantic.get("expected"),
+        "actual_business_content_hash": semantic.get("after"),
+        "structural_integrity_status": integrity.get("status"),
+    }, _artifact(root, artifacts, "text_fidelity_report"))
+    expected_delta = sum(intent.expected_effects.paragraph_delta for intent in plan.intents if intent.plugin == "micro_typography")
+    actual_delta = sum(int(item.get("actual_effects", {}).get("paragraph_delta", 0)) for item in results)
+    to_json_file({
+        "schema_version": "cleanup-integrity-report-v2",
+        "status": "passed" if execution_status == "passed" and expected_delta == actual_delta else "failed",
+        "expected_paragraph_delta": expected_delta,
+        "actual_paragraph_delta": actual_delta,
+        "operation_count": sum(1 for item in results if str(item.get("operation", "")).startswith("cleanup.")),
+    }, _artifact(root, artifacts, "cleanup_integrity_report"))
+    pdf_path = field_report.get("pdf_path")
+    visual_available = bool(pdf_path)
+    to_json_file({
+        "schema_version": "layout-convergence-report-v2",
+        "status": visual_report.get("status", "not_available") if visual_available else "not_available",
+        "visual_validation": "available" if visual_available else "not_available",
+        "backend": field_report.get("backend", "not_available"),
+        "pdf_path": pdf_path,
+        "layout_validation": layout_report,
+        "visual_regression": visual_report,
+    }, _artifact(root, artifacts, "layout_convergence_report"))
 
 
 def _safe_workspace_path(root: Path, value: str | Path) -> Path:

@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import shutil
+import yaml
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
@@ -337,6 +338,14 @@ def _add_common_process_arguments(command: argparse.ArgumentParser) -> None:
     command.add_argument("--refinement-enabled", action=argparse.BooleanOptionalAction, default=None)
     command.add_argument("--refinement-profile", help="UTF-8 YAML/JSON refinement profile.")
     command.add_argument("--refinement-mode", choices=["apply", "dry-run", "audit-only"], default=None)
+    command.add_argument("--micro-typography", action=argparse.BooleanOptionalAction, default=None, help="Enable context/language-aware character-level refinement.")
+    command.add_argument("--micro-typography-profile", help="UTF-8 YAML/JSON phase-2 profile or refinement profile.")
+    command.add_argument("--cleanup-whitespace", action=argparse.BooleanOptionalAction, default=None, help="Enable conservative exact-span whitespace and redundant-tab cleanup.")
+    command.add_argument("--cleanup-blank-paragraphs", action=argparse.BooleanOptionalAction, default=None, help="Enable deletion only for proven-safe redundant blank paragraphs.")
+    command.add_argument("--safety-level", choices=["conservative", "standard", "strict"], default=None)
+    command.add_argument("--render-validation", choices=["auto", "word", "libreoffice", "none"], default=None)
+    command.add_argument("--emit-language-report", action=argparse.BooleanOptionalAction, default=None)
+    command.add_argument("--emit-cleanup-report", action=argparse.BooleanOptionalAction, default=None)
     command.add_argument("--field-update-backend", choices=["auto", "word-com", "libreoffice", "update-on-open", "none"], default=None)
     command.add_argument("--require-fresh-fields", action=argparse.BooleanOptionalAction, default=None)
     command.add_argument("--render-pdf", action=argparse.BooleanOptionalAction, default=None)
@@ -364,12 +373,45 @@ def _config_from_args(args: argparse.Namespace) -> EngineConfig:
     refinement_payload: Dict[str, Any] = {}
     if args.refinement_profile:
         refinement_payload = RefinementConfig.load(args.refinement_profile, strict=True if args.strict else None).to_dict()
+    if args.micro_typography_profile:
+        profile_payload = yaml.safe_load(Path(args.micro_typography_profile).read_text(encoding="utf-8")) or {}
+        if not isinstance(profile_payload, dict):
+            raise ValueError("Micro-typography profile must contain an object")
+        micro_payload = profile_payload.get("micro_typography", profile_payload)
+        if not isinstance(micro_payload, dict):
+            raise ValueError("micro_typography profile section must contain an object")
+        refinement_payload["micro_typography"] = micro_payload
+        refinement_payload["enabled"] = True
     if args.refinement_enabled is not None:
         refinement_payload["enabled"] = bool(args.refinement_enabled)
     elif args.refinement_profile:
         refinement_payload["enabled"] = True
     if args.refinement_mode:
         refinement_payload["mode"] = str(args.refinement_mode).replace("-", "_")
+    micro_requested = any(value is not None for value in (
+        args.micro_typography, args.cleanup_whitespace, args.cleanup_blank_paragraphs,
+        args.safety_level, args.render_validation, args.emit_language_report, args.emit_cleanup_report,
+    )) or bool(args.micro_typography_profile)
+    if micro_requested:
+        refinement_payload["enabled"] = True
+        micro = refinement_payload.setdefault("micro_typography", {})
+        if args.micro_typography is not None:
+            micro["enabled"] = bool(args.micro_typography)
+        elif any(value is True for value in (args.cleanup_whitespace, args.cleanup_blank_paragraphs)) or args.micro_typography_profile:
+            micro["enabled"] = True
+        if args.cleanup_whitespace is not None:
+            micro.setdefault("cleanup", {}).setdefault("spaces", {})["enabled"] = bool(args.cleanup_whitespace)
+            micro.setdefault("cleanup", {}).setdefault("tabs", {})["enabled"] = bool(args.cleanup_whitespace)
+        if args.cleanup_blank_paragraphs is not None:
+            micro.setdefault("cleanup", {}).setdefault("blank_paragraphs", {})["enabled"] = bool(args.cleanup_blank_paragraphs)
+        if args.safety_level:
+            micro["safety_level"] = args.safety_level
+        if args.render_validation:
+            micro["render_validation"] = args.render_validation
+        if args.emit_language_report is not None:
+            micro["emit_language_report"] = bool(args.emit_language_report)
+        if args.emit_cleanup_report is not None:
+            micro["emit_cleanup_report"] = bool(args.emit_cleanup_report)
     if args.field_update_backend:
         refinement_payload.setdefault("field_update", {})["backend"] = str(args.field_update_backend).replace("-", "_")
     if args.require_fresh_fields is not None:

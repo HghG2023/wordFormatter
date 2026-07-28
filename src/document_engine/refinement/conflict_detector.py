@@ -15,7 +15,11 @@ def detect_intent_conflicts(intents: Iterable[RefinementIntent]) -> list[dict[st
     idempotency: dict[str, str] = {}
     for intent in intents:
         for source_id in intent.source_ids:
-            by_source[source_id].append(intent)
+            address = intent.preconditions.get("table_address")
+            suffix = ""
+            if isinstance(address, dict):
+                suffix = f":r{address.get('row')}:c{address.get('column')}:p{address.get('paragraph', 0)}"
+            by_source[f"{source_id}{suffix}"].append(intent)
         if intent.target_object_id:
             by_object[intent.target_object_id].append(intent)
         owner = idempotency.get(intent.idempotency_key)

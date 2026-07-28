@@ -611,6 +611,11 @@ class TypographyPlugin(BasePlugin):
     capabilities = frozenset({"run_span.replace", "typography.safe_fix"})
 
     def analyze(self, context: RefinementContext) -> FeatureFindings:
+        # The phase-2 analyzer subsumes phase-1 whitespace auto-fixes with
+        # grapheme/token/protection contracts. Running both would create two
+        # writers for the same exact span.
+        if context.config.plugin_enabled("micro_typography"):
+            return FeatureFindings(self.name, metrics={"superseded_by": "micro_typography"})
         facts, reviews = [], []
         for node in context.document_tree.nodes.values():
             if node.node_type not in {"paragraph", "references", "reference", "reference_normal", "heading", "caption", "document_title"}:
@@ -881,7 +886,9 @@ DEFAULT_PLUGIN_TYPES: tuple[type[RefinementPlugin], ...] = (
 
 
 def default_plugins() -> list[RefinementPlugin]:
-    return [plugin_type() for plugin_type in DEFAULT_PLUGIN_TYPES]
+    from .micro_typography.plugin import MicroTypographyPlugin
+
+    return [plugin_type() for plugin_type in DEFAULT_PLUGIN_TYPES] + [MicroTypographyPlugin()]
 
 
 def _reference_kind(label: str) -> str:

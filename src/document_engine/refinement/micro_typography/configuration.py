@@ -1,0 +1,32 @@
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from .profiles import default_micro_typography_config, merge_profiles
+
+
+_TOP_LEVEL = set(default_micro_typography_config())
+_SAFETY_LEVELS = {"conservative", "standard", "strict"}
+_MODES = {"apply", "dry_run", "audit_only", "dry-run", "audit-only"}
+
+
+def resolve_micro_typography_config(value: Mapping[str, Any] | None, *, strict: bool = True) -> dict[str, Any]:
+    payload = dict(value or {})
+    unknown = sorted(set(payload) - _TOP_LEVEL)
+    if unknown and strict:
+        raise ValueError(f"Unknown micro_typography configuration keys: {unknown}")
+    result = merge_profiles(default_micro_typography_config(), {key: item for key, item in payload.items() if key in _TOP_LEVEL})
+    result["mode"] = str(result.get("mode", "apply")).replace("-", "_")
+    if result["mode"] not in {item.replace("-", "_") for item in _MODES}:
+        raise ValueError(f"Unsupported micro_typography.mode: {result['mode']}")
+    if result.get("safety_level") not in _SAFETY_LEVELS:
+        raise ValueError(f"Unsupported micro_typography.safety_level: {result.get('safety_level')}")
+    if int(result.get("max_layout_iterations", 0)) not in {1, 2, 3}:
+        raise ValueError("micro_typography.max_layout_iterations must be 1..3")
+    if result.get("render_validation") not in {"auto", "word", "libreoffice", "none"}:
+        raise ValueError("micro_typography.render_validation must be auto|word|libreoffice|none")
+    if not isinstance(result.get("language_profiles"), Mapping) or not isinstance(result.get("location_profiles"), Mapping):
+        raise ValueError("micro_typography language/location profiles must be objects")
+    if not isinstance(result.get("rules"), list) or not isinstance(result.get("overrides"), list):
+        raise ValueError("micro_typography rules/overrides must be lists")
+    return result

@@ -1,6 +1,7 @@
 PyYAML>=6.0
 pywin32>=306; platform_system == "Windows"
 python-docx>=1.1
+regex>=2024.5.15
 tqdm>=4.66
 pytest>=7.4
 

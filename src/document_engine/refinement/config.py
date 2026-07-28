@@ -7,6 +7,9 @@ from typing import Any, Dict, Mapping
 
 import yaml
 
+from .micro_typography.configuration import resolve_micro_typography_config
+from .micro_typography.profiles import default_micro_typography_config
+
 
 @dataclass
 class RefinementConfig:
@@ -75,6 +78,7 @@ class RefinementConfig:
         "normalization_rule_pack": "zh_company_report",
         "semantic_rules": "review",
     })
+    micro_typography: Dict[str, Any] = field(default_factory=default_micro_typography_config)
     front_matter: Dict[str, Any] = field(default_factory=lambda: {"enabled": True, "metadata": {}})
     header_footer: Dict[str, Any] = field(default_factory=lambda: {"enabled": True})
     list_formatting: Dict[str, Any] = field(default_factory=lambda: {"enabled": True})
@@ -117,13 +121,14 @@ class RefinementConfig:
             payload = getattr(self, section)
             if not isinstance(payload, dict) or "enabled" not in payload:
                 raise ValueError(f"refinement.{section} must be an object with enabled")
+        self.micro_typography = resolve_micro_typography_config(self.micro_typography, strict=self.strict)
 
     @staticmethod
     def plugin_sections() -> tuple[str, ...]:
         return (
             "heading_numbering", "caption", "cross_reference", "toc", "section", "table", "image",
             "formula", "typography", "front_matter", "header_footer", "list_formatting", "paragraph_types",
-            "footnote_endnote", "appendix", "bibliography",
+            "footnote_endnote", "appendix", "bibliography", "micro_typography",
         )
 
     def plugin_enabled(self, name: str) -> bool:

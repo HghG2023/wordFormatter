@@ -26,6 +26,7 @@ class RefinementContext:
     template_hash: str
     config_hash: str
     template_version: str = ""
+    source_path: str = ""
     rule_evidence: Dict[str, Any] = field(default_factory=dict)
 
     def node_for_source(self, source_id: str):

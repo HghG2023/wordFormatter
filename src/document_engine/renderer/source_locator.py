@@ -83,9 +83,30 @@ class SourceLocator:
     def resolve_anchor_after(self, source_ref: Any) -> Any:
         return self.resolve_anchor_before(source_ref)
 
-    def resolve_run_span(self, source_ref: Any, span: TextSpan | Dict[str, int]) -> ResolvedRunSpan:
+    def resolve_paragraph_target(self, source_ref: Any, table_address: Dict[str, int] | None = None) -> Any:
+        if not table_address:
+            return self.resolve(source_ref, expected_kind="paragraph", verify_fingerprint=False)
+        table = self.resolve(source_ref, expected_kind="table", verify_fingerprint=False)
+        row = int(table_address["row"])
+        column = int(table_address["column"])
+        paragraph_index = int(table_address.get("paragraph", 0))
+        try:
+            return table.rows[row].cells[column].paragraphs[paragraph_index]
+        except (IndexError, KeyError) as exc:
+            raise SourceReferenceError(
+                "Table-cell paragraph address no longer resolves.",
+                details={"source_id": source_id_of(source_ref), "table_address": dict(table_address)},
+            ) from exc
+
+    def resolve_run_span(
+        self,
+        source_ref: Any,
+        span: TextSpan | Dict[str, int],
+        *,
+        table_address: Dict[str, int] | None = None,
+    ) -> ResolvedRunSpan:
         requested = span if isinstance(span, TextSpan) else TextSpan(int(span["start"]), int(span["end"]))
-        paragraph = self.resolve(source_ref, expected_kind="paragraph", verify_fingerprint=False)
+        paragraph = self.resolve_paragraph_target(source_ref, table_address)
         p = getattr(paragraph, "_p", None)
         if p is None:
             raise SourceReferenceError("Run span target is not a paragraph.", details={"source_id": source_id_of(source_ref)})
@@ -108,7 +129,7 @@ class SourceLocator:
                 "Run span is outside the current paragraph text.",
                 details={"source_id": source_id_of(source_ref), "span": requested.to_dict(), "text_length": len(text)},
             )
-        selected = tuple(item for item in values if item.start < requested.end and requested.start < item.end)
+        selected = tuple(item for item in values if item.end > item.start and item.start < requested.end and requested.start < item.end)
         if requested.length and not selected:
             raise SourceReferenceError("Run span has no resolvable text nodes.", details={"source_id": source_id_of(source_ref)})
         risks = tuple(sorted({flag for item in selected for flag in item.risk_flags}))

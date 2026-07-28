@@ -51,7 +51,7 @@ def compare_refinement_integrity(source_docx: str | Path, output_docx: str | Pat
             "after_hash": _hash(actual_texts),
             "blocking": True,
         })
-    before_tables = _table_hashes(source_docx)
+    before_tables = _expected_table_hashes(source_docx, plan)
     after_tables = _table_hashes(output_docx)
     if before_tables != after_tables:
         issues.append({"code": "table_business_text_changed", "before_hash": _hash(before_tables), "after_hash": _hash(after_tables), "blocking": True})
@@ -153,12 +153,22 @@ def _expected_blocks(blocks: list[tuple[str, str, str]], plan: RefinementPlan) -
             if intent.action.startswith("field.create_"):
                 field_type = str(intent.value.get("instruction", "FIELD")).split(" ", 1)[0].upper()
                 replacement = f"⟦FIELD:{field_type}⟧"
-            elif intent.action == "text.replace_span":
+            elif intent.action in {"text.replace_span", "cleanup.replace_text_span_exact", "replace_text_span_exact"}:
                 replacement = str(intent.value.get("text", ""))
             else:
                 continue
             value = value[:span.start] + replacement + value[span.end:]
         output[block_index][1] = value
+    deletion_indexes = []
+    for intent in plan.intents:
+        if intent.action not in {"cleanup.delete_safe_empty_paragraph", "delete_safe_empty_paragraph"} or not intent.source_ids:
+            continue
+        match = re.fullmatch(r"src_(\d{6})", intent.source_ids[0])
+        if match:
+            deletion_indexes.append(int(match.group(1)) - 1)
+    for block_index in sorted(set(deletion_indexes), reverse=True):
+        if 0 <= block_index < len(output) and output[block_index][0] == "p":
+            output.pop(block_index)
     return [tuple(item) for item in output]
 
 
@@ -207,13 +217,66 @@ def _plain_visible(element: Any) -> str:
 
 
 def _table_hashes(path: str | Path) -> list[str]:
-    with zipfile.ZipFile(path) as archive:
-        root = etree.fromstring(archive.read("word/document.xml"))
-    output = []
-    for table in root.findall(f".//{W}tbl"):
-        cells = ["".join(node.text or "" for node in cell.findall(f".//{W}t")) for cell in table.findall(f".//{W}tc")]
-        output.append(_hash(cells))
-    return output
+    from docx import Document
+
+    data, _ = _table_data(Document(str(path)))
+    return [_hash(table) for table in data]
+
+
+def _expected_table_hashes(path: str | Path, plan: RefinementPlan) -> list[str]:
+    from docx import Document
+
+    document = Document(str(path))
+    data, addresses = _table_data(document)
+    for intent in sorted(
+        (item for item in plan.intents if item.action in {"cleanup.replace_text_span_exact", "replace_text_span_exact"}),
+        key=lambda item: item.text_span.start if item.text_span else -1,
+        reverse=True,
+    ):
+        if not intent.source_ids or intent.text_span is None:
+            continue
+        address = intent.preconditions.get("table_address") or (intent.value or {}).get("table_address")
+        if not isinstance(address, dict):
+            continue
+        key = (
+            intent.source_ids[0], int(address["row"]), int(address["column"]),
+            int(address.get("paragraph", 0)),
+        )
+        target = addresses.get(key)
+        if target is None:
+            continue
+        table_index, cell_index, paragraph_index = target
+        value = data[table_index][cell_index][paragraph_index]
+        span = intent.text_span
+        expected = str((intent.value or {}).get("expected_text", ""))
+        if expected and value[span.start:span.end] != expected:
+            continue
+        replacement = str((intent.value or {}).get("text", ""))
+        data[table_index][cell_index][paragraph_index] = value[:span.start] + replacement + value[span.end:]
+    return [_hash(table) for table in data]
+
+
+def _table_data(document: Any) -> tuple[list[list[list[str]]], dict[tuple[str, int, int, int], tuple[int, int, int]]]:
+    from document_engine.input.docx_block_stream import iter_docx_blocks
+
+    data: list[list[list[str]]] = []
+    addresses: dict[tuple[str, int, int, int], tuple[int, int, int]] = {}
+    for block in iter_docx_blocks(document):
+        if block.table is None:
+            continue
+        table_index = len(data)
+        cells: list[list[str]] = []
+        cell_indexes: dict[Any, int] = {}
+        for row_index, row in enumerate(block.table.rows):
+            for column_index, cell in enumerate(row.cells):
+                if cell._tc not in cell_indexes:
+                    cell_indexes[cell._tc] = len(cells)
+                    cells.append([_plain_visible(paragraph._p) for paragraph in cell.paragraphs])
+                cell_index = cell_indexes[cell._tc]
+                for paragraph_index, _ in enumerate(cell.paragraphs):
+                    addresses[(block.source_ref.source_id, row_index, column_index, paragraph_index)] = (table_index, cell_index, paragraph_index)
+        data.append(cells)
+    return data, addresses
 
 
 def _count_budget(before_inventory, after_inventory, before_package, after_package, expected) -> Dict[str, Any]:
