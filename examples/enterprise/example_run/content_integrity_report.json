@@ -1,0 +1,71 @@
+{
+  "schema_version": "content-integrity-report-v1",
+  "status": "passed",
+  "text": {
+    "before_hash": "sha256:b703e96e3cf2f2c6a98186da8e17cd293a615d272b9c6cf35588e237c9223f52",
+    "after_hash": "sha256:b703e96e3cf2f2c6a98186da8e17cd293a615d272b9c6cf35588e237c9223f52",
+    "identical": true
+  },
+  "protected_counts": {
+    "paragraph_count": {
+      "before": 14,
+      "after": 14,
+      "identical": true
+    },
+    "table_count": {
+      "before": 1,
+      "after": 1,
+      "identical": true
+    },
+    "image_relationship_count": {
+      "before": 1,
+      "after": 1,
+      "identical": true
+    },
+    "hyperlink_relationship_count": {
+      "before": 0,
+      "after": 0,
+      "identical": true
+    },
+    "header_part_count": {
+      "before": 0,
+      "after": 0,
+      "identical": true
+    },
+    "footer_part_count": {
+      "before": 0,
+      "after": 0,
+      "identical": true
+    },
+    "section_count": {
+      "before": 1,
+      "after": 1,
+      "identical": true
+    },
+    "field_count": {
+      "before": 0,
+      "after": 0,
+      "identical": true
+    },
+    "bookmark_count": {
+      "before": 0,
+      "after": 0,
+      "identical": true
+    }
+  },
+  "media": {
+    "before": {
+      "word/media/image1.png": "sha256:6fad2637ff1bc069ef3efc3848800b2fe855d9ed791ddd2c625a821ac384de18"
+    },
+    "after": {
+      "word/media/image1.png": "sha256:6fad2637ff1bc069ef3efc3848800b2fe855d9ed791ddd2c625a821ac384de18"
+    },
+    "identical": true
+  },
+  "package_validation": {
+    "status": "passed",
+    "reopenable": true,
+    "issues": []
+  },
+  "issues": []
+}

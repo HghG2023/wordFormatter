@@ -1,0 +1,10 @@
+PyYAML>=6.0
+pywin32>=306; platform_system == "Windows"
+python-docx>=1.1
+regex>=2024.5.15
+tqdm>=4.66
+pytest>=7.4
+
+# The OpenAI SDK is optional. `.[openai-compatible]` is enough for compatible
+# Chat Completions services such as DashScope; `.[openai]` enables the newer
+# OpenAI Responses path. Offline rules/file/callback flows do not import it.
