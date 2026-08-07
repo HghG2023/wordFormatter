@@ -12,6 +12,7 @@ from document_engine.contracts.job_manifest import EngineConfig
 from document_engine import __version__
 from document_engine.raw.schema import RawDocument, RawItem
 from document_engine.raw.extractor import extract_raw_document
+from document_engine.input.docx_feature_extractor import _image_metrics
 from document_engine.recognition.decision_orchestrator import build_decision_request
 from document_engine.recognition.decision_resolver import resolve_decisions
 from document_engine.recognition.feature_builder import build_feature_report
@@ -26,6 +27,40 @@ from document_engine.workflow.process import process_document
 from document_engine.workflow.compile import compile_workspace
 from document_engine.batch.processor import process_batch
 from document_engine.cli.main import main as cli_main
+from document_engine.template.profile import TemplateProfile
+from document_engine.template.style_binding_resolver import StyleBindingResolver
+from document_engine.template.style_catalog import StyleCatalog, StyleCatalogEntry
+from document_engine.tree.schema import DocumentNode, DocumentTree
+
+
+def test_unrecognized_image_blob_degrades_to_unknown_metrics() -> None:
+    assert _image_metrics(b"not-a-supported-image", 914400, 914400) == {
+        "pixel_width": None,
+        "pixel_height": None,
+        "native_dpi_x": None,
+        "native_dpi_y": None,
+        "effective_dpi": None,
+    }
+
+
+def test_missing_profile_heading_uses_exact_template_catalog_style() -> None:
+    tree = DocumentTree()
+    tree.nodes["document"] = DocumentNode(node_id="document", node_type="document", children=["h5"])
+    tree.nodes["h5"] = DocumentNode(
+        node_id="h5", node_type="heading", semantic_role="heading.level_5",
+        parent_id="document", source_refs=["paragraph:0"], text="Deep heading", metadata={"level": 5},
+    )
+    catalog = StyleCatalog(
+        template_uid="tpl", template_hash="sha256:template", source_path="template.docx",
+        entries=[StyleCatalogEntry(style_id="Heading5", style_name="Heading 5", style_type="paragraph")],
+    )
+
+    result = StyleBindingResolver().resolve(tree, TemplateProfile(), catalog)
+    binding = result["bindings"][0]
+    assert result["status"] == "valid"
+    assert binding["semantic_role"] == "heading.level_5"
+    assert binding["style_id"] == "Heading5"
+    assert binding["binding_source"] == "template_catalog_fallback"
 
 
 def _resolved_chinese_fixture():

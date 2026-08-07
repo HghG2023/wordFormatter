@@ -22,6 +22,30 @@ D:\Anaconda\python.exe -m document_engine.cli.main process `
   --output output
 ```
 
+## 统一表格细节增强
+
+公司模板和默认统一表格配置的正式命令示例：
+
+```powershell
+D:\Anaconda\python.exe -m document_engine.cli.main process `
+  --input C:\path\to\input.docx `
+  --template templates\enterprise-tamplate\enterprise_tamplate.docx `
+  --template-type docx-template `
+  --output output `
+  --recognition-mode rules-only `
+  --provider rule-only `
+  --strict `
+  --refinement-enabled `
+  --refinement-mode apply `
+  --micro-typography `
+  --micro-typography-profile examples\refinement\table-unified.yaml `
+  --safety-level conservative
+```
+
+默认 refinement 只启用表格和图片处理。表格配置遵循模板优先：保留模板/源样式、字体、字号和列宽，只在顶部连续 1–2 行识别表头并由表格处理器集中加粗一次，自动重复已验证表头，按 `auto` 决定行跨页，使用内容感知水平对齐和垂直居中，不执行文本清理。超过 48 字的表头单元格默认不加粗，以限制重排。图片保持纵横比，最大宽度 6.0 英寸，浮动状态保留，低于 150 DPI 只提示复核。其他增强必须显式启用，不设置默认配置。
+
+无法识别尺寸的 EMF/WMF 等媒体会保留原文件和关系，只把度量标记为未知。真实 PDR 已完成正式流程并发布 `styled.docx`；不要通过手工修改输入、模板或程序输出绕过审计和门禁。
+
 ## 阿里云百炼
 
 密钥只放在当前进程环境中。设置 `dashscope` 后，CLI 自动推导 `hybrid-permissive`：
@@ -44,7 +68,7 @@ $env:DASHSCOPE_MODEL='<已开通的模型>'
 $env:DASHSCOPE_BASE_URL='https://Workspace兼容接口/compatible-mode/v1'
 ```
 
-首次接入建议保留默认 `hybrid-permissive`。如需 AI 失败即阻断，显式增加 `--recognition-mode hybrid-strict --strict`。
+首次接入建议保留默认 `hybrid-permissive`。首次识别完成后，系统会统一比较全文标题，只把异常标题回送 AI，并限制为保持、降到更深层级或降为正文；AI 不能升级标题。若无可用 AI Provider，异常标题会保留当前角色并进入 `heading_hierarchy_report.json` 和人工复核。如需 AI 失败即阻断，显式增加 `--recognition-mode hybrid-strict --strict`。
 
 ## 其他 OpenAI 兼容服务
 

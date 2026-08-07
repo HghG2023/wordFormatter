@@ -12,8 +12,50 @@ from document_engine.refinement.native_inventory import build_native_word_invent
 _ERROR_TEXT = re.compile(r"错误！|Error!\s*(?:Reference source not found|Bookmark not defined)", re.IGNORECASE)
 
 
-def validate_fields(path: str | Path, plan: RefinementPlan, field_update_report: Dict[str, Any]) -> Dict[str, Any]:
+def validate_fields(
+    path: str | Path,
+    plan: RefinementPlan,
+    field_update_report: Dict[str, Any],
+    *,
+    baseline_docx: str | Path | None = None,
+) -> Dict[str, Any]:
     inventory = build_native_word_inventory(path, source_sha256=plan.source_sha256, tree_hash=plan.tree_hash, template_hash=plan.template_hash, config_hash=plan.config_hash)
+    issues = _field_integrity_issues(path, inventory)
+    if baseline_docx is not None:
+        baseline_inventory = build_native_word_inventory(baseline_docx)
+        baseline_signatures = {
+            _issue_signature(issue)
+            for issue in _field_integrity_issues(baseline_docx, baseline_inventory)
+        }
+        for issue in issues:
+            if _issue_signature(issue) in baseline_signatures:
+                issue.update(
+                    severity="review",
+                    blocking=False,
+                    preexisting=True,
+                    message="The source document already contained this field issue; the output did not introduce or worsen it.",
+                )
+    freshness = str(field_update_report.get("freshness", field_update_report.get("status", "skipped")))
+    require_fresh = bool(field_update_report.get("require_fresh_results", False))
+    if require_fresh and freshness != "fresh":
+        issues.append({"code": "fresh_field_results_required", "freshness": freshness, "severity": "error", "blocking": True})
+    blocking = any(item["blocking"] for item in issues)
+    return {
+        "schema_version": "field-validation-report-v1",
+        "source_sha256": plan.source_sha256,
+        "tree_hash": plan.tree_hash,
+        "template_hash": plan.template_hash,
+        "config_hash": plan.config_hash,
+        "status": "failed" if blocking else "review_required" if issues else "passed",
+        "freshness": freshness,
+        "logical_field_count": len(inventory.fields),
+        "field_counts": _counts(item.field_type for item in inventory.fields),
+        "bookmark_count": len(inventory.bookmarks),
+        "issues": issues,
+    }
+
+
+def _field_integrity_issues(path: str | Path, inventory) -> list[Dict[str, Any]]:
     issues: list[Dict[str, Any]] = []
     for field in inventory.fields:
         if field.broken:
@@ -39,23 +81,20 @@ def validate_fields(path: str | Path, plan: RefinementPlan, field_update_report:
                 error_parts.append(part_name)
         if error_parts:
             issues.append({"code": "field_error_result_text", "parts": sorted(error_parts), "severity": "error", "blocking": True})
-    freshness = str(field_update_report.get("freshness", field_update_report.get("status", "skipped")))
-    require_fresh = bool(field_update_report.get("require_fresh_results", False))
-    if require_fresh and freshness != "fresh":
-        issues.append({"code": "fresh_field_results_required", "freshness": freshness, "severity": "error", "blocking": True})
-    return {
-        "schema_version": "field-validation-report-v1",
-        "source_sha256": plan.source_sha256,
-        "tree_hash": plan.tree_hash,
-        "template_hash": plan.template_hash,
-        "config_hash": plan.config_hash,
-        "status": "failed" if any(item["blocking"] for item in issues) else "passed",
-        "freshness": freshness,
-        "logical_field_count": len(inventory.fields),
-        "field_counts": _counts(item.field_type for item in inventory.fields),
-        "bookmark_count": len(inventory.bookmarks),
-        "issues": issues,
-    }
+    return issues
+
+
+def _issue_signature(issue: Dict[str, Any]) -> tuple:
+    code = str(issue.get("code", ""))
+    if code == "broken_reference_target":
+        return (code, str(issue.get("target", "")))
+    if code == "duplicate_bookmark_name":
+        return (code, str(issue.get("name", "")))
+    if code == "duplicate_bookmark_id":
+        return (code, str(issue.get("bookmark_id", "")))
+    if code == "field_error_result_text":
+        return (code, tuple(issue.get("parts", [])))
+    return (code, str(issue.get("field_id", "")))
 
 
 def _duplicates(values):

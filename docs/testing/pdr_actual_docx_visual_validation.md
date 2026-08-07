@@ -1,17 +1,24 @@
-# PDR actual DOCX visual validation
+# PDR 最终输出视觉抽查（2026-07-29）
 
-## Method
+## 结果边界
 
-The original and each candidate were opened read-only by Microsoft Word 16 and exported to PDF. Poppler rasterized all pages at 144 DPI. A deterministic Pillow comparator measured thresholded pixel differences and created original/rebuilt/difference triptychs. All original pages and every changed-page triptych were inspected.
+正式输出为 `output/audit_pdr_heading_table_guard_run/PDR评审前卫星软件专项审查_20260729_191749/styled.docx`，运行状态 `review_required`，结构与内容门禁通过。源 DOCX、模板和输出 DOCX 未被手工修改。
 
-## Iteration history
+标准 LibreOffice 渲染器在本机不可用，因此使用 Microsoft Word 只读打开最终 DOCX并导出 287 页 PDF。视觉检查严格限定为 10 页：`1、6、38、55、66、82、86、139、188、256`。
 
-1. Candidate 1 applied 41 exact whitespace edits plus 18 structurally eligible blank deletions. Structure and business content passed, but 35 pages changed and page groups 78–82, 110–116, and 148–152 showed broad reflow. Candidate rejected.
-2. Candidate 2 disabled blank deletion. Changes fell to 11 pages, with 246 pages pixel-identical. Inspection found page 224 table-header text `定 义`; the gap may represent manual letter spacing, so table-header internal cleanup was tightened.
-3. Final candidate applied 39 exact whitespace edits and preserved two table-header findings. It retained 257 A4 pages; 247 pages are pixel-identical and 10 contain only localized authorized changes. Maximum changed area is 1.763224%. Existing blank pages 68, 96, and 147 remain identical; no new blank page, clipping, overlap, missing object, or table overflow was observed.
+## 抽查结果
 
-## Accepted changed pages
+| 页码 | 结果 |
+|---:|---|
+| 1 | 目录清晰，点引线、页码和层级正常。 |
+| 6 | 长表续页表头可见，边框和换行正常。 |
+| 38 | 重排后为正文页，无重叠、裁切或异常留白。 |
+| 55 | 密集横向表格完整，合并单元格与长文本换行稳定。 |
+| 66 | 长表续页表头可见，行跨页策略未造成大片留白。 |
+| 82 | 重排后为正文页，编号和缩进正常。 |
+| 86 | 15 列宽表完整落在横向页内，可读且无越界。 |
+| 139 | 重排后为正文页，公式和正文基线稳定。 |
+| 188 | 长文本表格表头、列宽、行高和分页正常。 |
+| 256 | 多个测试用例表格边框连续，表题和页底留白正常。 |
 
-`8, 12, 13, 18, 20, 119, 223, 234, 242, 252`
-
-The largest region is the bottom/top continuation around pages 12–13; inspection confirmed the same business text and table placement with only local line positioning. Pages 223, 234, and 252 reflect removal of visible redundant spaces in ordinary technical paragraphs. Page 242 changes only 48 thresholded pixels.
+结论：新增全文标题校验和表头顶部位置/单次加粗保护后，新旧结果仍同为 287 页 A4。抽样页未见表格越界、重叠、边框丢失或不可接受的分页碎裂。第 38、82、139 页因模板重排不再对应原始表格页；本报告不将 10 页抽查扩展为全 287 页视觉保证。

@@ -110,3 +110,32 @@ def test_theme_font_language_setting_follows_template(tmp_path: Path) -> None:
     assert report["status"] == "success"
     assert "themeFontLang" in report["synchronized_settings"]
     assert actual.get(qn("w:eastAsia")) == "zh-CN"
+
+
+def test_template_package_can_preserve_source_header_footer(tmp_path: Path) -> None:
+    template_path = tmp_path / "template.docx"
+    target_path = tmp_path / "target.docx"
+    logo_path = tmp_path / "logo.png"
+    logo_path.write_bytes(base64.b64decode(PIXEL_PNG))
+
+    template = Document()
+    template.sections[0].left_margin = Inches(1.25)
+    template.sections[0].header.paragraphs[0].text = "TEMPLATE HEADER"
+    template.sections[0].header.paragraphs[0].add_run().add_picture(str(logo_path), width=Inches(0.1))
+    template.save(template_path)
+    target = Document()
+    target.sections[0].left_margin = Inches(0.5)
+    target.sections[0].header.paragraphs[0].text = "SOURCE HEADER"
+    target.add_paragraph("source body")
+    target.save(target_path)
+
+    report = import_template_package_authority(target_path, template_path, include_header_footer=False)
+
+    output = Document(target_path)
+    assert report["status"] == "success"
+    assert report["header_footer_policy"] == "source_preserved"
+    assert report["copied_header_footer_parts"] == []
+    assert round(output.sections[0].left_margin.inches, 2) == 1.25
+    assert output.sections[0].header.paragraphs[0].text == "SOURCE HEADER"
+    with zipfile.ZipFile(target_path) as archive:
+        assert not any(name.startswith("word/media/_wordformatter_template_header") for name in archive.namelist())

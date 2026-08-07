@@ -12,7 +12,7 @@ D:\Anaconda\python.exe -m trace --count --missing --summary `
 
 测试覆盖以下层次：
 
-- Unit：有序块流、RawDocument、规则、Resolver、树、渲染计划、模板模块。
+- Unit：有序块流、RawDocument、规则、全文标题层级校验、Resolver、树、渲染计划、模板模块。
 - Contract：request hash、决策覆盖、File/Callback 等价性、OpenAI Responses 严格 JSON Schema、DashScope 兼容 Chat JSON Object，以及 Agent Skill 默认禁用与版本化信封。
 - Integration：真实 DOCX 的 prepare/process/compile、样式导入、原位格式化、重新打开和完整报告。
 - Regression：企业示例的规范化角色/产物快照。
@@ -25,15 +25,15 @@ D:\Anaconda\python.exe -m trace --count --missing --summary `
 
 ## 本次实测结果
 
-- 基线：改造前 `23 passed`。
-- 最终功能测试：`48 passed in 4.12s`。
-- 标准库 `trace` 复跑：`48 passed in 16.93s`。
-- 新增通用 Provider 模块行覆盖率 71%，默认关闭的 Agent Skill 桥接模块行覆盖率 88%；两条实际付费网络路径仍以 mock Contract 验收。
+当前提交 `dfdc297` 加工作区修复的全量回归为 `168 passed, 1 skipped in 22.21s`。
 
-模板 UID 样式绑定与 Provider 契约修复后的功能回归为 `56 passed`。新增覆盖完整自动锚点、snapshot v2/v1 回放、permissive 模式模板缺失阻断、RenderTree 样式操作门禁、双向 linked-style 依赖，以及通用 Provider 的字段校验、重试和全零置信度拒绝。
+真实 PDR 验收结果为 `review_required`：
 
-模板权威稳定覆盖修复后的功能回归为 `64 passed`。新增覆盖同 ID 复用、跨样式类型原位置替换、额外默认样式降级、缺失依赖预检阻断、`block` 审计策略、`numId/abstractNumId` 稳定覆盖和连续导入幂等。实际 `unit_test.docx` 使用已保存的 95 条 DeepSeek 决策回放后为 `review_required`，Render 为 `passed`，7/7 角色绑定、93 次真实样式应用、0 次失败操作且内容完整性通过；第二次样式导入的新增数和替换数均为 0，文件 SHA-256 保持不变。
+- 正式 CLI 已产生并发布 `styled.docx`。
+- 4227 个渲染操作成功、0 失败；107 个表格微排版操作全部成功，且每张表的表头加粗最多执行一次。
+- 内容、结构、媒体、关系和模板门禁通过；132/132 有效包部件、107/107 表格、68/68 图片关系保持一致。
+- 全文 386 个标题统一比较后，130 个异常来源在规则模式下进入人工复核；AI 模式的仅降级回送路径已由单元测试覆盖。
+- 2 个源文档既有断链引用和 14 个低 DPI 图片进入人工复核，0 个 blocking issue。
+- Microsoft Word 只读渲染最终输出为 287 页；详细视觉检查只抽取指定 10 页，未见越界、重叠或边框丢失。
 
-本机未安装 `pytest-cov`/`coverage`，且本次按离线要求没有下载依赖，所以使用 Python 标准库 `trace`。该数字是行覆盖率，不是 branch coverage；低覆盖模块主要是本次非正式主路径的历史 TXT/PDF/OCR/rebuild 兼容代码和异常分支。正式 workflow、DOCX adapter、block stream、decision orchestrator、feature builder、rule evidence、tree builder 与 style catalog 的逐模块结果为 93%—97%。
-
-性能基线中，1,000 段总耗时 19.14 秒、Python 峰值 55.45 MiB；5,000 段总耗时 95.64 秒、峰值 275.60 MiB，完整性均通过且无失败操作。5 倍输入对应约 4.99 倍总耗时，未观察到明显全局 O(n²) 增长。完整阶段数据见 `performance_baseline.json`。
+验收规则：单元测试通过不等于真实复杂 DOCX 可交付。只有正式入口成功发布、包/媒体/关系门禁全部通过、输出可重新打开并完成规定视觉抽样，才可标记为 Accepted。详情见 `docs/testing/pdr_current_function_audit_20260729.md`。

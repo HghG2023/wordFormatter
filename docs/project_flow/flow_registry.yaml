@@ -1,0 +1,644 @@
+schema_version: flow-registry-v2
+updated_at: "2026-07-29T20:00:00+08:00"
+source_of_truth: true
+audit_basis:
+  requirements: "D:/project/WF/审计.md"
+  branch: feat/unified-table-formatting
+  commit: dfdc297286a25e978762c122263ad0971fd5a5de
+  input: "C:/Users/12646/Downloads/PDR评审前卫星软件专项审查.docx"
+  input_sha256: C9F07E9A8E70D8046902BAED2E625CCBADDF0747F0F8B190B9912C76AD8C0213
+  template: "templates/enterprise-tamplate/enterprise_tamplate.docx"
+  template_sha256: 5591E2943749657129F7DB300870883BED7F9C5535EA66B9A6C06CB0C6EADB84
+  automated_tests: "168 passed, 1 skipped in 22.21s"
+  formal_run_status: review_required
+  formal_run_error: null
+  formal_run_output_docx: "output/audit_pdr_heading_table_guard_run/PDR评审前卫星软件专项审查_20260729_191749/styled.docx"
+  formal_run_dir: "output/audit_pdr_heading_table_guard_run/PDR评审前卫星软件专项审查_20260729_191749"
+  formal_run_summary: "4227/4227 operations succeeded; 132/132 effective package parts; 107/107 tables; heading audit 130 review sources"
+  visual_pages_exactly: [1, 6, 38, 55, 66, 82, 86, 139, 188, 256]
+status_scale: [Unknown, Defined, Designed, Implemented, Verified, Accepted]
+
+nodes:
+  - step_id: S01
+    name: 运行入口与任务配置
+    purpose: 将 CLI 参数解析为可审计任务并建立正式 workflow。
+    upstream: []
+    downstream: [S02]
+    input_data: [CLI 参数, EngineConfig, refinement profile]
+    processing: 解析 process/prepare/compile 参数，校验组合，调用 process_document。
+    output_data: [JobManifest, 运行目录, 终态 run_result]
+    code_files: [src/document_engine/cli/main.py, src/document_engine/contracts/job_manifest.py, src/document_engine/workflow/process.py]
+    symbols: [main, build_parser, _config_from_args, EngineConfig, process_document]
+    mainline_connected: true
+    runtime_called: true
+    supported: [rules-only, strict, refinement apply, table-unified profile, 字段后端选择]
+    partial_support: [早期异常只有最小终态产物]
+    unsupported: [本次未执行服务入口或在线 AI]
+    success_feedback: [退出码, run_result.json, audit_log.json]
+    failure_feedback: [VALIDATION_ERROR, blocking=true]
+    silent_risk: []
+    unit_tests: [tests/test_cli.py, tests/test_refinement_cli.py]
+    integration_tests: [tests/test_enterprise_workflow.py]
+    real_docx_test: "已调用；状态 review_required，styled.docx 与完整终态报告已发布。"
+    status: Accepted
+    next_state_requirements: "补齐人工/AI 复核闭环与跨平台覆盖。"
+    blockers: []
+    next_work: "保持成功、复核和阻断三类退出语义回归。"
+
+  - step_id: S02
+    name: DOCX 输入检查与加载
+    purpose: 校验输入、复制不可变工作副本并记录包事实。
+    upstream: [S01]
+    downstream: [S03, S14]
+    input_data: [源 DOCX, 公司模板 DOCX]
+    processing: 路径/大小/ZIP/XML/关系检查，计算哈希并快照到工作区。
+    output_data: [input.docx, template snapshot, source inventory]
+    code_files: [src/document_engine/workflow/prepare.py, src/document_engine/input/package_inventory.py, src/document_engine/utils/file_utils.py]
+    symbols: [prepare_document, inspect_docx_package, timestamped_run_dir]
+    mainline_connected: true
+    runtime_called: true
+    supported: [安全 ZIP 检查, 哈希, 工作副本]
+    partial_support: [复杂媒体尺寸可能未知，但包事实与媒体哈希仍保留]
+    unsupported: [加密或损坏 DOCX]
+    success_feedback: [工作区创建, 输入/模板快照]
+    failure_feedback: [输入验证异常, run_result blocked]
+    silent_risk: []
+    unit_tests: [tests/test_package_inventory.py]
+    integration_tests: [tests/test_enterprise_workflow.py]
+    real_docx_test: "通过；输入 141 个 ZIP 条目/132 个有效部件，模板 27 个包部件。"
+    status: Verified
+    next_state_requirements: "复杂文档成功完成全链路。"
+    blockers: []
+    next_work: "将复杂包部件清单作为保存后硬基线。"
+
+  - step_id: S03
+    name: 文档对象提取
+    purpose: 从 DOCX 提取段落、表格、图片容器、节和未知对象。
+    upstream: [S02]
+    downstream: [S04]
+    input_data: [工作副本 input.docx]
+    processing: DocxAdapter 遍历正文与关系并建立源对象。
+    output_data: [RawItem 候选, 对象元数据]
+    code_files: [src/document_engine/input/docx_adapter.py, src/document_engine/input/docx_block_stream.py, src/document_engine/input/docx_feature_extractor.py]
+    symbols: [DocxAdapter.extract, iter_docx_blocks, extract_block_features]
+    mainline_connected: true
+    runtime_called: true
+    supported: [段落, 表格, 常见图片, 节, 未知块透传]
+    partial_support: [EMF/WMF/OLE 可在包清单中存在但不一定可解码尺寸]
+    unsupported: []
+    success_feedback: [RawDocument/feature sidecars]
+    failure_feedback: [损坏媒体/关系异常]
+    silent_risk: []
+    unit_tests: [tests/test_docx_adapter.py, tests/test_docx_block_stream.py]
+    integration_tests: [tests/test_enterprise_workflow.py]
+    real_docx_test: "完整提取 1626 个段落、107 个表格、39 个节和 68 个图片关系；未知图片度量安全标为 unknown。"
+    status: Verified
+    next_state_requirements: "增加更多复杂媒体回归。"
+    blockers: []
+    next_work: "固化脱敏复杂图片样本。"
+
+  - step_id: S04
+    name: 原始顺序 Block Stream 构建
+    purpose: 保持正文段落、表格和对象的真实 body 顺序。
+    upstream: [S03]
+    downstream: [S05]
+    input_data: [document.xml body]
+    processing: 按 XML 子节点迭代并赋予稳定 source reference。
+    output_data: [Ordered Block Stream]
+    code_files: [src/document_engine/input/docx_block_stream.py, src/document_engine/contracts/source_reference.py]
+    symbols: [iter_docx_blocks, SourceReference]
+    mainline_connected: true
+    runtime_called: true
+    supported: [段落表格混排, 未知节点占位, source_id]
+    partial_support: [正文之外部件由 native inventory 补充]
+    unsupported: [将浮动视觉顺序还原为版面阅读顺序]
+    success_feedback: [顺序索引, source_id]
+    failure_feedback: [结构/关系异常上抛]
+    silent_risk: []
+    unit_tests: [tests/test_docx_block_stream.py]
+    integration_tests: [tests/test_enterprise_workflow.py]
+    real_docx_test: "完整 sidecar 已落盘；107 个表格及对象顺序保持稳定。"
+    status: Verified
+    next_state_requirements: "以复杂 PDR 完整 sidecar 验收。"
+    blockers: []
+    next_work: "扩充浮动对象顺序的审计证据。"
+
+  - step_id: S05
+    name: Block 标准化
+    purpose: 将原始对象转换为版本化 RawDocument/RawItem。
+    upstream: [S04]
+    downstream: [S06]
+    input_data: [Ordered Block Stream]
+    processing: 标准化文本、位置、样式事实和 source_ref，并执行 schema 校验。
+    output_data: [RawDocument]
+    code_files: [src/document_engine/input/docx_adapter.py, src/document_engine/raw/schema.py, src/document_engine/raw/validator.py]
+    symbols: [DocxAdapter.extract, RawDocument, RawItem, validate_raw_document]
+    mainline_connected: true
+    runtime_called: true
+    supported: [版本化 JSON, source_ref, 基础对象事实]
+    partial_support: [失败前构造的项不会作为完成产物发布]
+    unsupported: []
+    success_feedback: [raw_document.json, schema validation]
+    failure_feedback: [VALIDATION_ERROR]
+    silent_risk: []
+    unit_tests: [tests/test_raw_document.py]
+    integration_tests: [tests/test_enterprise_workflow.py]
+    real_docx_test: "完整 raw_document.json 已落盘并通过 schema 校验。"
+    status: Verified
+    next_state_requirements: "完整 PDR RawDocument 可回放。"
+    blockers: []
+    next_work: "保持真实 RawDocument 回放测试。"
+
+  - step_id: S06
+    name: 特征提取
+    purpose: 为规则/Provider 构建文本、样式、表格和图片特征。
+    upstream: [S05]
+    downstream: [S07]
+    input_data: [RawDocument, DOCX parts]
+    processing: 提取块特征；图片尺寸可解析时计算尺寸/DPI，不可解析时保留对象并把度量标为 unknown。
+    output_data: [FeatureReport]
+    code_files: [src/document_engine/input/docx_feature_extractor.py, src/document_engine/recognition/feature_builder.py, src/document_engine/workflow/prepare.py]
+    symbols: [extract_block_features, _image_metrics, build_feature_report]
+    mainline_connected: true
+    runtime_called: true
+    supported: [文本/段落/表格/常见图片特征]
+    partial_support: [未知图片格式不提供有效 DPI，只进入审计/复核]
+    unsupported: []
+    success_feedback: [feature_report.json]
+    failure_feedback: [损坏媒体/关系异常, workflow blocked]
+    silent_risk: []
+    unit_tests: [tests/test_feature_builder.py]
+    integration_tests: [tests/test_enterprise_workflow.py]
+    real_docx_test: "正式 PDR 完成 feature_report；未知图片度量未阻断，媒体哈希和关系保持不变。"
+    status: Verified
+    next_state_requirements: "增加多图片格式回归。"
+    blockers: []
+    next_work: "继续保持 unknown 度量的保守行为。"
+
+  - step_id: S07
+    name: Evidence 构建与评分
+    purpose: 生成可解释的规则证据和 provider-neutral 请求。
+    upstream: [S06]
+    downstream: [S08, S09]
+    input_data: [RawDocument, FeatureReport]
+    processing: 计算标题、题注、正文等候选证据及上下文。
+    output_data: [rule_evidence.json, decision_request.json]
+    code_files: [src/document_engine/recognition/rule_evidence.py, src/document_engine/recognition/decision_orchestrator.py]
+    symbols: [generate_rule_evidence, build_decision_request]
+    mainline_connected: true
+    runtime_called: true
+    supported: [规则证据, canonical request hash, 中文无空格标题/题注模式]
+    partial_support: [复杂文档仍需真实回放]
+    unsupported: []
+    success_feedback: [证据分值, request hash]
+    failure_feedback: [schema/contract error]
+    silent_risk: []
+    unit_tests: [tests/test_rule_evidence.py, tests/test_decision_protocol.py]
+    integration_tests: [tests/test_enterprise_workflow.py]
+    real_docx_test: "正式 PDR 生成完整规则证据与 decision_request；后续全文标题校验分析 386 个标题。"
+    status: Verified
+    next_state_requirements: "真实 PDR 逐段证据回归。"
+    blockers: []
+    next_work: "冻结 130 个标题异常的脱敏 golden evidence。"
+
+  - step_id: S08
+    name: Rules 结构判断
+    purpose: 以确定性规则返回语义角色和层级。
+    upstream: [S07]
+    downstream: [S10]
+    input_data: [DecisionRequest, RuleEvidence]
+    processing: RuleOnlyDecisionProvider 选择角色并记录理由。
+    output_data: [StructureDecisionResponse]
+    code_files: [src/document_engine/recognition/providers/rule_only.py, src/document_engine/recognition/rule_evidence.py]
+    symbols: [RuleOnlyDecisionProvider.decide, _DECIMAL, _FIGURE, _TABLE]
+    mainline_connected: true
+    runtime_called: true
+    supported: [正文, 1-6级标题, 中文图题/表题含无空格形式]
+    partial_support: [规则不能覆盖所有企业语义]
+    unsupported: [非规则可判定的复杂语义]
+    success_feedback: [决策、置信度、理由]
+    failure_feedback: [低置信度进入复核]
+    silent_risk: [规则可能稳定地产生错误语义，需真实基线]
+    unit_tests: [tests/test_rule_evidence.py, tests/test_rule_only_provider.py]
+    integration_tests: [tests/test_enterprise_workflow.py]
+    real_docx_test: "正式 PDR 完成 rules-only 决策；386 个标题进入全局结构比较。"
+    status: Implemented
+    next_state_requirements: "真实 PDR 角色准确率和题注绑定通过。"
+    blockers: []
+    next_work: "建立 PDR 关键段落 golden decisions。"
+
+  - step_id: S09
+    name: AI 结构判断
+    purpose: 可选地由外部模型产生中立语义决策。
+    upstream: [S07]
+    downstream: [S10]
+    input_data: [DecisionRequest, 环境凭据]
+    processing: OpenAI 兼容调用或 Composite 规则回退；首次决策后只把异常标题送入仅降级复核。
+    output_data: [StructureDecisionResponse, heading_hierarchy_report.json, provider audit]
+    code_files: [src/document_engine/recognition/providers/openai_compatible_provider.py, src/document_engine/recognition/providers/composite_provider.py, src/document_engine/recognition/heading_hierarchy.py, src/document_engine/workflow/process.py]
+    symbols: [OpenAICompatibleProvider, CompositeDecisionProvider, review_heading_hierarchy, _provider_for]
+    mainline_connected: true
+    runtime_called: false
+    supported: [openai, dashscope, openai-compatible, mock contract, 异常标题仅降级复核]
+    partial_support: [真实网络调用依赖环境]
+    unsupported: [Agent Skill CLI 入口]
+    success_feedback: [provider metadata, request/response hash]
+    failure_feedback: [strict 阻断或 permissive 有审计回退]
+    silent_risk: []
+    unit_tests: [tests/test_openai_provider.py, tests/test_provider_contracts.py, tests/unit/test_heading_hierarchy.py]
+    integration_tests: [mock provider workflow]
+    real_docx_test: "真实 PDR 使用 rule-only，130 个标题异常保守进入复核；AI 仅降级路径以回调 Provider 测试验证。"
+    status: Implemented
+    next_state_requirements: "在授权环境完成真实调用与回放验收。"
+    blockers: [本次无网络/凭据范围]
+    next_work: "在授权凭据环境回放 130 个异常标题的在线仅降级复核。"
+
+  - step_id: S10
+    name: Resolver 冲突裁决
+    purpose: 用结构硬约束合并/修复 Provider 决策。
+    upstream: [S08, S09]
+    downstream: [S11, S12]
+    input_data: [RawDocument, DecisionResponse]
+    processing: 全文标题结构比较、异常标题降级/复核、标题唯一性、对象类型和正文保护裁决。
+    output_data: [heading_hierarchy_report.json, resolved_decisions.json]
+    code_files: [src/document_engine/recognition/heading_hierarchy.py, src/document_engine/recognition/decision_resolver.py, src/document_engine/workflow/compile.py]
+    symbols: [analyze_heading_hierarchy, review_heading_hierarchy, resolve_decisions, compile_workspace]
+    mainline_connected: true
+    runtime_called: true
+    supported: [对象硬约束, 全局标题层级校验, AI 仅降级约束, 规则模式保守复核, 正文保护]
+    partial_support: [语义错误未必全部可由结构约束识别]
+    unsupported: [人工编辑决策的 UI]
+    success_feedback: [修复记录, resolved decisions]
+    failure_feedback: [decision coverage/hash error]
+    silent_risk: [高置信度错误可能通过]
+    unit_tests: [tests/test_decision_resolver.py, tests/unit/test_heading_hierarchy.py]
+    integration_tests: [tests/test_enterprise_workflow.py]
+    real_docx_test: "386 个标题统一校验；规则模式报告 112 个列表型、13 个跳级、5 个格式离群异常，不再确定性升级。"
+    status: Implemented
+    next_state_requirements: "真实 PDR 冲突与层级验收。"
+    blockers: []
+    next_work: "用人工/AI 回放确认 130 个异常的最终降级角色。"
+
+  - step_id: S11
+    name: 人工复核标记
+    purpose: 将不确定和高风险项变为显式 ReviewItem。
+    upstream: [S10, S17, S22]
+    downstream: [S12, S23]
+    input_data: [resolved decisions, refinement reviews, quality issues]
+    processing: 聚合 review_required/blocking 项并生成 HTML/JSON。
+    output_data: [review_items.json, review report]
+    code_files: [src/document_engine/review/html_report.py, src/document_engine/quality/review_report.py, src/document_engine/workflow/compile.py]
+    symbols: [render_review_html, write_review_report, compile_workspace]
+    mainline_connected: true
+    runtime_called: true
+    supported: [JSON/HTML 复核项, blocking 等级]
+    partial_support: [报告可读但没有写回决策的产品 UI]
+    unsupported: [人工修正持久化]
+    success_feedback: [review counts, stable IDs]
+    failure_feedback: [blocking review 阻断发布]
+    silent_risk: []
+    unit_tests: [tests/test_review_report.py]
+    integration_tests: [tests/test_refinement_integration.py]
+    real_docx_test: "正式 PDR 生成 JSON/HTML 复核报告；最终 required_review_count=250，含 130 个标题结构异常。"
+    status: Implemented
+    next_state_requirements: "提供人工/AI 决策写回闭环。"
+    blockers: []
+    next_work: "降低可证明的标题误报并支持签署复核结果。"
+
+  - step_id: S12
+    name: DocumentTree 构建
+    purpose: 只消费已解析决策，建立版本化语义树。
+    upstream: [S10, S11]
+    downstream: [S13]
+    input_data: [RawDocument, resolved decisions]
+    processing: 建立章节、正文、题注/对象等节点及 source_id 关联。
+    output_data: [tree.json]
+    code_files: [src/document_engine/tree/builder.py, src/document_engine/tree/schema.py]
+    symbols: [build_document_tree, DocumentTree, DocumentNode]
+    mainline_connected: true
+    runtime_called: true
+    supported: [版本化语义树, source_id, 标题层级]
+    partial_support: [未完整格式化角色安全透传]
+    unsupported: []
+    success_feedback: [tree.json]
+    failure_feedback: [tree validation issue]
+    silent_risk: []
+    unit_tests: [tests/test_tree_builder.py]
+    integration_tests: [tests/test_enterprise_workflow.py]
+    real_docx_test: "正式 PDR 生成 tree.json，标题异常在规则模式下保留并带复核原因。"
+    status: Verified
+    next_state_requirements: "真实 PDR tree 与预期角色一致。"
+    blockers: []
+    next_work: "建立脱敏真实树快照。"
+
+  - step_id: S13
+    name: DocumentTree 校验与版本化
+    purpose: 验证树结构、来源和 schema 版本。
+    upstream: [S12]
+    downstream: [S16, S17]
+    input_data: [DocumentTree]
+    processing: 检查层级、ID、来源和可序列化性。
+    output_data: [validated DocumentTree]
+    code_files: [src/document_engine/tree/validator.py, src/document_engine/tree/schema.py]
+    symbols: [validate_document_tree, DocumentTree]
+    mainline_connected: true
+    runtime_called: true
+    supported: [schema, hierarchy, source linkage]
+    partial_support: []
+    unsupported: []
+    success_feedback: [validation passed]
+    failure_feedback: [blocking validation issues]
+    silent_risk: []
+    unit_tests: [tests/test_tree_validator.py]
+    integration_tests: [tests/test_enterprise_workflow.py]
+    real_docx_test: "正式 PDR tree_validation_report=passed。"
+    status: Verified
+    next_state_requirements: "真实 PDR tree 校验通过。"
+    blockers: []
+    next_work: "保持真实树回归。"
+
+  - step_id: S14
+    name: 模板 DOCX 解析
+    purpose: 读取公司模板并建立样式/编号/节事实。
+    upstream: [S02]
+    downstream: [S15]
+    input_data: [enterprise_tamplate.docx]
+    processing: 验证模板、快照并构建 StyleCatalog。
+    output_data: [template snapshot, style_catalog.json]
+    code_files: [src/document_engine/template/loader.py, src/document_engine/template/style_catalog.py, src/document_engine/template/validator.py]
+    symbols: [load_template_bundle, build_style_catalog, validate_template_profile]
+    mainline_connected: true
+    runtime_called: true
+    supported: [真实 DOCX 模板, styleId/name/type, 依赖]
+    partial_support: [模板自动锚点仍需更多公司模板验证]
+    unsupported: [宏执行]
+    success_feedback: [模板哈希, catalog]
+    failure_feedback: [模板缺失/冲突阻断]
+    silent_risk: []
+    unit_tests: [tests/test_style_catalog.py, tests/test_template_loader.py]
+    integration_tests: [tests/test_template_binding.py]
+    real_docx_test: "公司模板已验证、快照并生成 style_catalog.json；模板校验 valid。"
+    status: Verified
+    next_state_requirements: "公司模板在真实 PDR 上完成绑定和渲染。"
+    blockers: []
+    next_work: "增加多公司模板回归。"
+
+  - step_id: S15
+    name: 模板样式候选识别
+    purpose: 从模板样式与锚点确定语义候选。
+    upstream: [S14]
+    downstream: [S16]
+    input_data: [StyleCatalog, anchor mapping]
+    processing: 扫描锚点、校验依赖、识别候选样式。
+    output_data: [style candidates, dependency closure]
+    code_files: [src/document_engine/template/style_catalog.py, src/document_engine/template_style/anchor_detector.py, src/document_engine/renderer/style_importer.py]
+    symbols: [build_style_catalog, AnchorDetector, import_template_style_dependencies]
+    mainline_connected: true
+    runtime_called: true
+    supported: [段落/字符/表格样式候选, basedOn/next/link, numbering]
+    partial_support: [自动锚点仍可能需要确认]
+    unsupported: [基于视觉相似度的无证据猜测]
+    success_feedback: [候选与依赖清单]
+    failure_feedback: [缺失/冲突阻断]
+    silent_risk: []
+    unit_tests: [tests/test_template_anchor.py, tests/test_style_importer.py]
+    integration_tests: [tests/test_template_binding.py]
+    real_docx_test: "正式 PDR 完成模板候选与依赖导入，17 个样式导入、10 个替换。"
+    status: Verified
+    next_state_requirements: "真实 PDR 的全部使用角色唯一映射。"
+    blockers: []
+    next_work: "扩充缺失语义样式的模板回退覆盖。"
+
+  - step_id: S16
+    name: 语义角色与 StyleBinding 映射
+    purpose: 将语义角色解析为唯一模板样式身份。
+    upstream: [S13, S15]
+    downstream: [S17]
+    input_data: [DocumentTree, StyleCatalog, candidates]
+    processing: 解析 style_id/name/type/template_hash 并验证依赖。
+    output_data: [style_bindings.json]
+    code_files: [src/document_engine/template/style_binding_resolver.py, src/document_engine/contracts/style_binding.py]
+    symbols: [StyleBindingResolver.resolve, StyleBinding]
+    mainline_connected: true
+    runtime_called: true
+    supported: [唯一绑定, 模板哈希, 缺失阻断]
+    partial_support: [未注册角色安全复核]
+    unsupported: [静默创建“相近”样式]
+    success_feedback: [style_bindings.json]
+    failure_feedback: [missing/conflicting binding]
+    silent_risk: []
+    unit_tests: [tests/test_style_binding.py]
+    integration_tests: [tests/test_template_binding.py]
+    real_docx_test: "正式 PDR 的 11/11 必需语义角色完成唯一 StyleBinding。"
+    status: Verified
+    next_state_requirements: "公司模板 + PDR 绑定通过。"
+    blockers: []
+    next_work: "用更多企业模板验证唯一绑定。"
+
+  - step_id: S17
+    name: RenderTree 构建
+    purpose: 把树/绑定和 refinement 计划编译为声明式操作图。
+    upstream: [S13, S16]
+    downstream: [S18, S19, S20]
+    input_data: [DocumentTree, StyleBinding, NativeWordInventory, RefinementPlan]
+    processing: 构建基础 RenderTree，规划 refinement，校验冲突/依赖并合并操作。
+    output_data: [render.json, document_refinement_plan.json]
+    code_files: [src/document_engine/render_tree/builder.py, src/document_engine/refinement/orchestrator.py, src/document_engine/refinement/plan_compiler.py]
+    symbols: [build_render_tree, RefinementOrchestrator.plan, RefinementPlanCompiler.compile]
+    mainline_connected: true
+    runtime_called: true
+    supported: [确定性计划, 依赖图, 冲突检测, 版本化操作]
+    partial_support: [复杂新增字符操作仍需持续前置条件回归]
+    unsupported: []
+    success_feedback: [plan/render sidecars, review items]
+    failure_feedback: [plan blocker, dependency/conflict error]
+    silent_risk: []
+    unit_tests: [tests/test_refinement_plan.py, tests/test_micro_typography.py]
+    integration_tests: [tests/test_refinement_integration.py]
+    real_docx_test: "正式 PDR 生成 734 个 refinement 意图并合入 4227 个渲染操作。"
+    status: Implemented
+    next_state_requirements: "正式 PDR 的完整计划可执行且幂等。"
+    blockers: []
+    next_work: "增加连续两次运行的全链路幂等验证。"
+
+  - step_id: S18
+    name: Word 内容与样式渲染
+    purpose: 在临时副本上按操作图执行最小 OOXML/样式改动。
+    upstream: [S17]
+    downstream: [S21]
+    input_data: [input.docx, RenderTree, template dependencies]
+    processing: 导入样式/编号，SourceLocator 定位并事务执行注册操作。
+    output_data: [temporary styled DOCX, render_report.json]
+    code_files: [src/document_engine/renderer/docx_inplace_compiler.py, src/document_engine/renderer/source_locator.py, src/document_engine/renderer/operation_registry.py, src/document_engine/renderer/operation_executor.py]
+    symbols: [DocxInPlaceCompiler.compile, SourceLocator, execute_operation]
+    mainline_connected: true
+    runtime_called: true
+    supported: [事务组, 前置条件, 效果预算, 回滚]
+    partial_support: [其他未知复杂包仍必须经过同一保存后门禁]
+    unsupported: []
+    success_feedback: [逐操作 success/changed]
+    failure_feedback: [SOURCE_REF_UNRESOLVED, rollback]
+    silent_risk: []
+    unit_tests: [tests/test_operation_registry.py, tests/test_docx_inplace_compiler.py]
+    integration_tests: [tests/test_refinement_integration.py]
+    real_docx_test: "正式 PDR 完成 4227 个操作，0 失败；保存后包、媒体、关系和业务文本门禁通过。"
+    status: Implemented
+    next_state_requirements: "复杂包无损、全部操作完成、双跑幂等。"
+    blockers: []
+    next_work: "把当前复杂包成功样本固化为脱敏回归。"
+
+  - step_id: S19
+    name: 图、表、题注处理
+    purpose: 保持对象顺序并执行题注、表格和图片操作。
+    upstream: [S17]
+    downstream: [S18, S21]
+    input_data: [object inventory, captions, table/image intents]
+    processing: 绑定题注，应用表格配置，计划图片与域操作。
+    output_data: [caption/table/image operations]
+    code_files: [src/document_engine/caption/engine.py, src/document_engine/refinement/feature_plugins.py, src/document_engine/renderer/ooxml_operations/table_ops.py]
+    symbols: [CaptionEngine.bind, TablePlugin, TableProfileOperationHandler]
+    mainline_connected: true
+    runtime_called: true
+    supported: [107 表格模板优先配置, 顶部连续表头校验, 单次表头加粗, 表头重复, 内容感知对齐, 图片未知度量安全降级]
+    partial_support: [全 287 页和跨平台布局未检查]
+    unsupported: [浮动对象自动重排]
+    success_feedback: [107 table operations success]
+    failure_feedback: [完整性门禁阻断]
+    silent_risk: [表格操作成功不代表包安全或视觉改善]
+    unit_tests: [tests/test_table_ops.py, tests/test_micro_typography_tables.py]
+    integration_tests: [tests/test_refinement_integration.py]
+    real_docx_test: "正式 PDR 107/107 表格操作成功；92 个单行、15 个双行表头，每表加粗一次，输出已发布。"
+    status: Implemented
+    next_state_requirements: "通过包门禁并对 10 页输出做视觉验收。"
+    blockers: []
+    next_work: "扩充无表头、长表头和合并表头真实样本。"
+
+  - step_id: S20
+    name: 文档级布局处理
+    purpose: 处理节、页码、页眉页脚、表格/图片布局和字段终结。
+    upstream: [S17]
+    downstream: [S18, S21, S22]
+    input_data: [layout intents, template sections, finalizer config]
+    processing: 生成布局操作，执行 Word/LibreOffice/update-on-open 终结策略。
+    output_data: [layout operations, field update report, optional PDF]
+    code_files: [src/document_engine/layout/engine.py, src/document_engine/renderer/finalizers/selector.py, src/document_engine/quality/layout_validation.py]
+    symbols: [LayoutEngine.operations_for, finalize_fields, validate_layout]
+    mainline_connected: true
+    runtime_called: true
+    supported: [节/页码/页眉页脚规划, 显式字段新鲜度]
+    partial_support: [真实 Word 后端依赖环境]
+    unsupported: [浮动对象自动重排]
+    success_feedback: [field update/layout reports]
+    failure_feedback: [freshness/layout blocker]
+    silent_risk: []
+    unit_tests: [tests/test_field_finalizers.py, tests/test_layout_validation.py]
+    integration_tests: [tests/test_refinement_integration.py]
+    real_docx_test: "正式 PDR 字段策略为 none/skipped；最终 DOCX 由 Word 只读导出 287 页 PDF用于指定 10 页视觉复核。"
+    status: Implemented
+    next_state_requirements: "正式 PDR 字段刷新和 PDF 成功。"
+    blockers: []
+    next_work: "在明确需要时单独验收字段刷新后端；默认继续模板优先。"
+
+  - step_id: S21
+    name: 内容完整性校验
+    purpose: 阻止业务文本、结构、媒体、关系或包部件损伤被发布。
+    upstream: [S18, S19, S20]
+    downstream: [S22, S24]
+    input_data: [source DOCX, temporary output, plan/effect budgets]
+    processing: 比较业务/精确文本、对象计数、XML、关系、包部件和媒体哈希。
+    output_data: [content/refinement/structural integrity reports]
+    code_files: [src/document_engine/quality/content_integrity.py, src/document_engine/quality/refinement_integrity.py, src/document_engine/renderer/post_render_validator.py]
+    symbols: [compare_content_integrity, compare_refinement_integrity, validate_post_render]
+    mainline_connected: true
+    runtime_called: true
+    supported: [授权文本清单, 对象/包/媒体/关系硬门禁]
+    partial_support: [允许效果预算依赖计划准确性]
+    unsupported: []
+    success_feedback: [passed reports]
+    failure_feedback: [blocking structural integrity, rollback]
+    silent_risk: []
+    unit_tests: [tests/test_content_integrity.py, tests/test_refinement_integrity.py]
+    integration_tests: [tests/test_refinement_integration.py]
+    real_docx_test: "正式 PDR 门禁 passed：132/132 有效部件、107/107 表格、68/68 图片关系，业务文本哈希不变。"
+    status: Verified
+    next_state_requirements: "真实 PDR 全部不变量通过并发布。"
+    blockers: []
+    next_work: "保留历史失败样本并增加成功复杂包回归。"
+
+  - step_id: S22
+    name: 样式与结构质量检查
+    purpose: 汇总语义、操作、字段、布局和视觉质量结论。
+    upstream: [S11, S20, S21]
+    downstream: [S23, S24]
+    input_data: [tree/render/integrity/field/layout/review reports]
+    processing: 合并问题并计算 passed/review_required/blocked。
+    output_data: [quality_report.json, quality_report.html, visual report]
+    code_files: [src/document_engine/quality/checker.py, src/document_engine/quality/report.py, src/document_engine/quality/review_report.py]
+    symbols: [QualityChecker.check, write_quality_report, write_review_report]
+    mainline_connected: true
+    runtime_called: true
+    supported: [质量聚合, review/blocking 分级]
+    partial_support: [只检查指定 10 页，未执行全页/跨平台视觉检查]
+    unsupported: []
+    success_feedback: [quality status]
+    failure_feedback: [blocked/review_required]
+    silent_risk: []
+    unit_tests: [tests/test_quality_checker.py, tests/test_visual_validation.py]
+    integration_tests: [tests/test_refinement_integration.py]
+    real_docx_test: "quality_report 为 review_required、0 blocking；最终 287 页输出抽查 10 页无越界、叠字或边框丢失。"
+    status: Implemented
+    next_state_requirements: "安全输出后完成恰好 10 页变换后视觉验收。"
+    blockers: []
+    next_work: "扩展跨平台和全页视觉覆盖，仍区分程序门禁与人工抽查。"
+
+  - step_id: S23
+    name: 审计报告生成
+    purpose: 为成功、复核和失败提供结构化可追溯终态。
+    upstream: [S01, S11, S22]
+    downstream: [S24]
+    input_data: [阶段事件, errors, artifacts]
+    processing: 写入 audit_log、run_result、质量和复核 sidecars。
+    output_data: [audit_log.json, run_result.json, reports]
+    code_files: [src/document_engine/workflow/process.py, src/document_engine/workflow/prepare.py, src/document_engine/workflow/compile.py, src/document_engine/quality/report.py]
+    symbols: [process_document, prepare_document, compile_workspace, write_quality_report]
+    mainline_connected: true
+    runtime_called: true
+    supported: [prepare 前后异常终态, artifact map, blocking error]
+    partial_support: [早期失败无法生成未执行阶段报告]
+    unsupported: []
+    success_feedback: [完整 artifacts map]
+    failure_feedback: [最小 audit_log/run_result]
+    silent_risk: []
+    unit_tests: [tests/test_workflow_failures.py]
+    integration_tests: [tests/test_enterprise_workflow.py]
+    real_docx_test: "正式成功/复核运行生成完整 v3 audit、run-result-v2 和 heading_hierarchy_report；output_docx 可回放。"
+    status: Verified
+    next_state_requirements: "复核决定可签署并回放。"
+    blockers: []
+    next_work: "增加标题复核决定写回审计。"
+
+  - step_id: S24
+    name: styled.docx 输出
+    purpose: 仅在全部门禁可接受时原子发布最终 DOCX/PDF。
+    upstream: [S21, S22, S23]
+    downstream: []
+    input_data: [validated temporary DOCX, final status]
+    processing: 同目录临时文件、os.replace 原子发布；阻断时删除/回滚候选。
+    output_data: [styled.docx, optional PDF, run_result]
+    code_files: [src/document_engine/renderer/docx_inplace_compiler.py, src/document_engine/workflow/compile.py, src/document_engine/renderer/pdf_compiler.py]
+    symbols: [DocxInPlaceCompiler.compile, compile_workspace, compile_pdf]
+    mainline_connected: true
+    runtime_called: true
+    supported: [原子发布, 阻断不发布, review_required 安全发布]
+    partial_support: [程序未默认生成 PDF；Word 只读 PDF 仅用于视觉 QA]
+    unsupported: []
+    success_feedback: [output_docx path, hashes]
+    failure_feedback: [output_docx=null, blocked]
+    silent_risk: []
+    unit_tests: [tests/test_docx_inplace_compiler.py]
+    integration_tests: [tests/test_enterprise_workflow.py, tests/test_refinement_integration.py]
+    real_docx_test: "正式 PDR 以 review_required 原子发布 styled.docx；4227 成功、0 失败，10 页视觉检查通过。"
+    status: Verified
+    next_state_requirements: "补齐复核签署、幂等与跨平台覆盖。"
+    blockers: []
+    next_work: "保持门禁开启，扩展复核闭环与回归覆盖。"

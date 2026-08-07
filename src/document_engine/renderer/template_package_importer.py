@@ -42,7 +42,12 @@ TEMPLATE_SETTING_NAMES = {
 }
 
 
-def import_template_package_authority(target_docx: str | Path, template_docx: str | Path | None) -> Dict[str, Any]:
+def import_template_package_authority(
+    target_docx: str | Path,
+    template_docx: str | Path | None,
+    *,
+    include_header_footer: bool = True,
+) -> Dict[str, Any]:
     """Apply template-owned theme, font table, page geometry, headers, and footers.
 
     Body XML and body relationships remain target-owned.  The operation rewrites a
@@ -64,7 +69,7 @@ def import_template_package_authority(target_docx: str | Path, template_docx: st
     try:
         target_parts = _read_package(target_path)
         template_parts = _read_package(template_path)
-        report = _apply_authority(target_parts, template_parts)
+        report = _apply_authority(target_parts, template_parts, include_header_footer=include_header_footer)
         _write_package(temporary, target_parts)
         validation = validate_docx_package(temporary)
         report["validation"] = validation
@@ -85,7 +90,12 @@ def import_template_package_authority(target_docx: str | Path, template_docx: st
             temporary.unlink()
 
 
-def _apply_authority(target: Dict[str, bytes], template: Dict[str, bytes]) -> Dict[str, Any]:
+def _apply_authority(
+    target: Dict[str, bytes],
+    template: Dict[str, bytes],
+    *,
+    include_header_footer: bool,
+) -> Dict[str, Any]:
     target_document = _xml(target, "word/document.xml")
     template_document = _xml(template, "word/document.xml")
     target_rels = _xml(target, "word/_rels/document.xml.rels")
@@ -106,7 +116,11 @@ def _apply_authority(target: Dict[str, bytes], template: Dict[str, bytes]) -> Di
         )
         if copied:
             copied_parts.append(copied)
-    synchronized_settings = _synchronize_template_settings(target, template)
+    synchronized_settings = _synchronize_template_settings(
+        target,
+        template,
+        include_header_footer=include_header_footer,
+    )
 
     template_sections = template_document.findall(f".//{{{W_NS}}}sectPr")
     target_sections = target_document.findall(f".//{{{W_NS}}}sectPr")
@@ -116,21 +130,24 @@ def _apply_authority(target: Dict[str, bytes], template: Dict[str, bytes]) -> Di
         raise ValueError("Target document has no section properties.")
 
     authoritative_section = copy.deepcopy(template_sections[-1])
-    # Source-owned running furniture must not remain active once the template
-    # section references become authoritative.
-    for relation in list(target_rels.findall(f"{{{REL_NS}}}Relationship")):
-        if relation.get("Type") not in set(RELATIONSHIP_KINDS.values()):
-            continue
-        source_owned_part = _resolve_target("word/document.xml", str(relation.get("Target", "")))
-        _remove_part_tree(target, source_owned_part)
-        _remove_content_type(target_types, source_owned_part)
-        target_rels.remove(relation)
+    if include_header_footer:
+        # Source-owned running furniture must not remain active once the
+        # template section references become authoritative.
+        for relation in list(target_rels.findall(f"{{{REL_NS}}}Relationship")):
+            if relation.get("Type") not in set(RELATIONSHIP_KINDS.values()):
+                continue
+            source_owned_part = _resolve_target("word/document.xml", str(relation.get("Target", "")))
+            _remove_part_tree(target, source_owned_part)
+            _remove_content_type(target_types, source_owned_part)
+            target_rels.remove(relation)
     reference_id_map: Dict[str, str] = {}
     header_footer_parts: list[Dict[str, str]] = []
     copy_map: Dict[str, str] = {}
     for child in authoritative_section:
         local = etree.QName(child).localname
         if local not in {"headerReference", "footerReference"}:
+            continue
+        if not include_header_footer:
             continue
         source_rid = child.get(f"{{{R_NS}}}id")
         if not source_rid:
@@ -168,7 +185,11 @@ def _apply_authority(target: Dict[str, bytes], template: Dict[str, bytes]) -> Di
         child.set(f"{{{R_NS}}}id", reference_id_map[source_rid])
 
     for target_section in target_sections:
-        replacement = _merge_section_authority(authoritative_section, target_section)
+        replacement = _merge_section_authority(
+            authoritative_section,
+            target_section,
+            include_header_footer=include_header_footer,
+        )
         parent = target_section.getparent()
         parent.replace(target_section, replacement)
 
@@ -181,16 +202,35 @@ def _apply_authority(target: Dict[str, bytes], template: Dict[str, bytes]) -> Di
         "template_section_count": len(template_sections),
         "target_section_count": len(target_sections),
         "section_source": "last_template_section",
+        "header_footer_policy": "template" if include_header_footer else "source_preserved",
         "copied_global_parts": copied_parts,
         "synchronized_settings": synchronized_settings,
         "copied_header_footer_parts": header_footer_parts,
     }
 
 
-def _merge_section_authority(authoritative: Any, target: Any) -> Any:
+def _merge_section_authority(authoritative: Any, target: Any, *, include_header_footer: bool) -> Any:
     """Import template furniture without erasing planned section semantics."""
 
     replacement = copy.deepcopy(authoritative)
+    if not include_header_footer:
+        furniture_names = {"headerReference", "footerReference", "titlePg"}
+        for child in list(replacement):
+            if etree.QName(child).localname in furniture_names:
+                replacement.remove(child)
+        references = [
+            copy.deepcopy(child)
+            for child in target
+            if etree.QName(child).localname in {"headerReference", "footerReference"}
+        ]
+        for child in reversed(references):
+            replacement.insert(0, child)
+        title_page = next(
+            (copy.deepcopy(child) for child in target if etree.QName(child).localname == "titlePg"),
+            None,
+        )
+        if title_page is not None:
+            replacement.append(title_page)
     structural_overrides: list[Any] = []
     for child in target:
         local = etree.QName(child).localname
@@ -215,7 +255,12 @@ def _attr_local(element: Any, name: str) -> str | None:
     return None
 
 
-def _synchronize_template_settings(target: Dict[str, bytes], template: Dict[str, bytes]) -> list[str]:
+def _synchronize_template_settings(
+    target: Dict[str, bytes],
+    template: Dict[str, bytes],
+    *,
+    include_header_footer: bool,
+) -> list[str]:
     """Copy only layout/font-resolution settings, never workflow/protection state."""
 
     part_name = "word/settings.xml"
@@ -225,6 +270,8 @@ def _synchronize_template_settings(target: Dict[str, bytes], template: Dict[str,
     template_root = etree.fromstring(template[part_name], parser=_parser())
     changed: list[str] = []
     for local_name in sorted(TEMPLATE_SETTING_NAMES):
+        if local_name == "evenAndOddHeaders" and not include_header_footer:
+            continue
         target_children = [child for child in target_root if etree.QName(child).localname == local_name]
         template_children = [child for child in template_root if etree.QName(child).localname == local_name]
         if len(target_children) == len(template_children) and all(

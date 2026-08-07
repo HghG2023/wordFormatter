@@ -33,7 +33,7 @@ Provider 响应默认有 10 MiB 上限。OpenAI Responses 适配器默认 `store
 
 ## Resolver
 
-Provider 输出不得直接进入 Tree Builder。Resolver 会强制表格、图片容器和未知对象事实，修复确定的标题层级跳跃，标记多文档标题、低置信度与歧义图表题绑定，并把每次修复记录为原始决策、最终决策、repair code/reason 和 confidence delta。
+Provider 输出不得直接进入 Tree Builder。首次识别后，系统先对全文标题大纲执行统一校验，比较层级跳跃、可见编号深度、编号句/列表形态、同级格式离群和样式层级冲突。AI 模式只把异常标题发送到第二次“仅降级”复核，允许保持当前层级、降到更深层级或降为 `paragraph.normal`，禁止升级；规则模式和外部文件模式不擅自改判，而是输出 `heading_hierarchy_report.json` 并标记复核。Resolver 随后强制表格、图片容器和未知对象事实，保护全局校验已标记的标题不被旧的跳级修复再次提升，并记录原始决策、最终决策、repair code/reason 和 confidence delta。
 
 ## DeepSeek JSON Output
 

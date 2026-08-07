@@ -1,45 +1,36 @@
-# Implementation Plan
+# 实施计划
 
-## Phase 1: Runnable Core
+本文件描述 2026-07-29 之后的剩余工作。已完成的能力不再列为“未来功能”。
 
-Status: completed in this pass.
+## 已完成并有测试证据
 
-- Add `src/document_engine` package with clear module boundaries.
-- Implement RawDocument, Recognition, DocumentTree, RenderTree schemas.
-- Add JSON serialization for core intermediates.
-- Add `python-docx` DOCX input and output fallback.
-- Add CLI command:
+- 有序 DOCX 块流、RawDocument、规则证据、Provider 协议、全文标题层级校验、Resolver、DocumentTree。
+- 真实模板 DOCX 解析、样式锚点、唯一 StyleBinding 和样式/编号依赖导入。
+- refinement 计划、RenderTree 合并、操作注册表、事务回滚和原子发布。
+- 域、书签、目录、编号、节、页眉页脚、表格、图片、题注、脚注尾注和微排版处理器。
+- 内容/结构/媒体/关系/字段/布局门禁及 JSON/HTML 审计产物。
+- 默认模板优先表格配置、顶部连续表头位置校验、单次加粗与 107 个真实表格操作执行证据。
 
-```powershell
-python -m document_engine.cli.main process --input path\to\input.docx --template examples/templates/default/template_profile.json --output output --mode inplace
-```
+## 已完成：真实主链路修复
 
-## Phase 2: Fidelity Upgrade
+- 未知图片度量安全降级，原媒体与关系不变。
+- ZIP 目录标记、包/媒体指纹、受保护连字符和制表位文本误判已修复。
+- 真实 PDR 已发布 `styled.docx`；4227 个操作成功、0 失败，完整性门禁通过。
+- 默认只启用表格/图片，表格配置模板优先，其他增强默认关闭。
+- 386 个标题统一比较；AI 模式仅回送异常标题并禁止升级，规则模式将 130 个异常显式列为复核。
 
-Status: next.
+## P1：人工复核闭环
 
-- Preserve true DOCX body order across paragraphs, tables, images, formulas, section breaks, fields, bookmarks, headers, and footers.
-- Add OOXML operation executor for repeat table header, TOC, REF, SEQ, PAGEREF, header, footer, and section breaks.
-- Add high-fidelity renderer backends under `src/document_engine/renderer` with safe process cleanup when external engines are used.
+修改范围：标题降级决定记录、字段问题处置、低 DPI 图片处置。
 
-## Phase 3: Template Center
+验收：130 个标题结构异常、2 个源断链引用和 14 个低 DPI 图片均有明确的修复或接受决定，决定可回放并进入审计记录；标题决定不得升级。
 
-Status: partial.
+## P1：覆盖与幂等性
 
-- Current profile loader supports `template_profile.json` and split JSON files.
-- Next: read actual `template.docx` styles and validate style existence before rendering.
-- Next: support at least three templates for the same `tree.json`.
+修改范围：脱敏复杂包夹具、连续两次运行、LibreOffice 和跨平台基础验证。
 
-## Phase 4: Review And Quality
+验收：第二次运行无未计划增量；内容、包、媒体、关系门禁持续通过；平台差异有明确报告。
 
-Status: partial.
+## 完成定义
 
-- Current quality report detects schema issues, missing styles, missing captions, low confidence recognition, failed operations, and unsupported operations.
-- Next: add numbering continuity checks, invalid cross-reference detection, TOC presence, page header/footer policy, image overflow, and table overflow checks.
-
-## Phase 5: Batch And Recovery
-
-Status: initial.
-
-- Current batch processor isolates each document and writes `batch_summary.json`.
-- Next: add resumable stage execution, retry policy, per-stage timing, memory baseline, and failure recovery.
+当前 PDR 的发布完成定义已达到：自动测试通过、源文件和模板哈希不变、输出可重新打开、所有 blocking 门禁通过、10 页视觉检查无裁切或重叠、审计链可追溯。产品级 Accepted 还要求人工复核闭环和更广平台覆盖。

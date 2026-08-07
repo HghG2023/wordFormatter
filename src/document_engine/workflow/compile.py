@@ -12,6 +12,7 @@ from document_engine.quality.checker import QualityChecker
 from document_engine.quality.report import write_quality_report
 from document_engine.raw.serializer import load_raw_document
 from document_engine.recognition.decision_resolver import resolve_decisions
+from document_engine.recognition.heading_hierarchy import analyze_heading_hierarchy, annotate_unresolved_heading_issues
 from document_engine.recognition.providers.file_provider import FileDecisionProvider
 from document_engine.render_tree.builder import build_render_tree
 from document_engine.render_tree.serializer import save_render_tree
@@ -85,6 +86,32 @@ def compile_workspace(
             response = FileDecisionProvider(decision_response_path).decide(request)
         else:
             response.validate(request)
+        heading_report = analyze_heading_hierarchy(request, response)
+        annotate_unresolved_heading_issues(response, heading_report)
+        heading_report_path = _artifact(root, artifacts, "heading_hierarchy_report")
+        if heading_report_path.exists():
+            previous_heading_report = dict(from_json_file(heading_report_path))
+            heading_report = {
+                **previous_heading_report,
+                "status": heading_report["status"],
+                "heading_count": heading_report["heading_count"],
+                "level_counts": heading_report["level_counts"],
+                "issue_count": heading_report["issue_count"],
+                "issue_source_ids": heading_report["issue_source_ids"],
+                "outline": heading_report["outline"],
+                "issues": heading_report["issues"],
+                "final_validation": heading_report,
+            }
+        to_json_file(heading_report, heading_report_path)
+        audit_log.append(
+            {
+                "stage": "heading_hierarchy",
+                "status": heading_report["status"],
+                "artifact": artifacts["heading_hierarchy_report"],
+                "heading_count": heading_report["heading_count"],
+                "issue_count": heading_report["issue_count"],
+            }
+        )
         to_json_file(response.to_dict(), _artifact(root, artifacts, "decision_response"))
         audit_log.append(
             {
@@ -348,7 +375,12 @@ def compile_workspace(
             field_update_report = finalize_fields(compilation_target, refinement_config.field_update, refinement_plan)
             timings["field_finalize_ms"] = _elapsed_ms(started)
             integrity = compare_refinement_integrity(_safe_workspace_path(root, manifest.input_path), compilation_target, refinement_plan)
-            field_validation_report = validate_fields(compilation_target, refinement_plan, field_update_report)
+            field_validation_report = validate_fields(
+                compilation_target,
+                refinement_plan,
+                field_update_report,
+                baseline_docx=_safe_workspace_path(root, manifest.input_path),
+            )
             layout_validation_report = validate_layout(compilation_target, min_effective_dpi=int(refinement_config.image.get("min_effective_dpi", 150)))
             pdf_path = field_update_report.get("pdf_path")
             visual_regression_report = compare_pdf(pdf_path) if refinement_config.quality.get("visual_regression", False) else _skipped_report("visual-regression-report-v1", "Visual regression is disabled by configuration.")

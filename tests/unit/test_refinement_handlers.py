@@ -14,6 +14,7 @@ from lxml import etree
 
 from document_engine.renderer.operation_executor import execute_operation
 from document_engine.renderer.source_locator import SourceLocator
+from document_engine.refinement.micro_typography.profiles.defaults import default_micro_typography_config
 from document_engine.utils.errors import SourceReferenceError
 
 
@@ -105,6 +106,17 @@ def test_numbering_table_section_image_and_paragraph_handlers(tmp_path: Path) ->
     assert sum(formatted.actual_value["grid_widths_twips"]) == 8640
     assert formatted.actual_value["rows_updated"] == 3
 
+    preserved = execute_operation(
+        _operation(
+            "table.format", "table-preserve", table,
+            value={"repeat_header": True, "width_policy": "preserve", "row_break_policy": "auto"},
+        ),
+        locator,
+    )
+    assert preserved.status == "success"
+    assert preserved.actual_value["width_policy"] == "preserve"
+    assert preserved.actual_value["grid_widths_twips"] == []
+
     section = execute_operation(_operation("section.wrap_landscape", "section", table), locator)
     section_reused = execute_operation(_operation("section.wrap_landscape", "section-again", table), locator)
     assert section.actual_effects["section_delta"] == 2
@@ -124,6 +136,63 @@ def test_numbering_table_section_image_and_paragraph_handlers(tmp_path: Path) ->
         result = execute_operation(_operation(name, name, ref, value=value), locator)
         assert result.status == "success"
         assert result.actual_effects["layout_changed"] is True
+
+
+def test_table_header_bold_runs_once_after_top_position_validation(tmp_path: Path) -> None:
+    path = tmp_path / "validated-header.docx"
+    document = Document()
+    table = document.add_table(rows=3, cols=2)
+    table.cell(0, 0).text = "序号"
+    table.cell(0, 1).text = "项目名称"
+    table.cell(1, 0).text = "1"
+    table.cell(1, 1).text = "项目 A"
+    table.cell(2, 0).text = "2"
+    table.cell(2, 1).text = "项目 B"
+    document.save(path)
+    locator = SourceLocator(path)
+    table_ref = next(item.source_ref for item in locator.blocks.values() if item.kind == "table")
+    profile = default_micro_typography_config()["table_defaults"]
+
+    first = execute_operation(
+        _operation("micro.apply_table_profile", "header-once", table_ref, value={"profile": profile}),
+        locator,
+    )
+    second = execute_operation(
+        _operation("micro.apply_table_profile", "header-once-again", table_ref, value={"profile": profile}),
+        locator,
+    )
+
+    assert first.status == second.status == "success"
+    assert first.actual_value["header_validation"]["source"] == "top_row_content"
+    assert first.actual_value["header_validation"]["position_valid"] is True
+    assert first.actual_value["header_bold"]["passes"] == 1
+    assert first.actual_value["header_bold"]["changed_run_count"] == 2
+    assert second.actual_value["header_bold"]["passes"] == 1
+    assert second.actual_value["header_bold"]["changed_run_count"] == 0
+    assert all(run.bold is True for cell in locator.document.tables[0].rows[0].cells for run in cell.paragraphs[0].runs)
+
+
+def test_table_header_formatting_is_skipped_when_top_row_is_not_header_like(tmp_path: Path) -> None:
+    path = tmp_path / "no-header.docx"
+    document = Document()
+    table = document.add_table(rows=2, cols=1)
+    table.cell(0, 0).text = "这是一个较长的叙述句子，虽然放在第一行，但它不是列标签，所以不应自动强化。"
+    table.cell(1, 0).text = "后续叙述"
+    document.save(path)
+    locator = SourceLocator(path)
+    table_ref = next(item.source_ref for item in locator.blocks.values() if item.kind == "table")
+    profile = default_micro_typography_config()["table_defaults"]
+
+    result = execute_operation(
+        _operation("micro.apply_table_profile", "header-position-guard", table_ref, value={"profile": profile}),
+        locator,
+    )
+
+    assert result.status == "success"
+    assert result.actual_value["header_rows"] == 0
+    assert result.actual_value["header_validation"]["source"] == "not_proven"
+    assert result.actual_value["header_bold"]["status"] == "skipped"
+    assert all(run.bold is None for run in locator.document.tables[0].cell(0, 0).paragraphs[0].runs)
 
 
 def test_toc_metadata_header_footer_and_error_paths(tmp_path: Path) -> None:

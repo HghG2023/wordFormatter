@@ -8,32 +8,36 @@ micro_typography:
   table_defaults:
     enabled: true
     apply_to: all
-    style_name: Table Grid
+    style_name: null
     header_rows: auto
+    header_position: top
+    max_header_rows: 2
     repeat_header: true
-    fonts:
-      ascii: Times New Roman
-      hAnsi: Times New Roman
-      eastAsia: 宋体
-      cs: Times New Roman
-    languages: {val: en-US, eastAsia: zh-CN}
-    font_size_pt: 10.5
-    format_protected_text: true
-    horizontal_alignment: center
+    fonts: {}
+    languages: {}
+    font_size_pt: null
+    format_protected_text: false
+    horizontal_alignment: auto
     vertical_alignment: center
     indentation_pt: {left: 0, right: 0, first_line: 0}
     paragraph_spacing_pt: {before: 0, after: 0}
     line_spacing: 1.0
     clear_tab_stops: true
     cell_margins_twips: {top: 60, bottom: 60, left: 80, right: 80}
-    row_break_policy: avoid
+    row_break_policy: auto
     long_row_character_threshold: 320
-    header: {bold: true}
+    header: {bold: true, bold_once: true, max_cell_characters: 48}
     body: {}
     cleanup:
-      enabled: true
-      trim_cell_edges: true
-      collapse_redundant_spaces: true
-      remove_manual_line_breaks: true
-      remove_redundant_tabs: true
-      delete_redundant_empty_paragraphs: true
+      enabled: false
+      trim_cell_edges: false
+      collapse_redundant_spaces: false
+      remove_manual_line_breaks: false
+      remove_redundant_tabs: false
+      delete_redundant_empty_paragraphs: false
+  language_profiles: {}
+  location_profiles: {}
+  cleanup:
+    blank_paragraphs: {enabled: false}
+    spaces: {enabled: false}
+    tabs: {enabled: false}

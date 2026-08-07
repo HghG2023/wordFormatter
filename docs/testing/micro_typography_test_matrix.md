@@ -1,5 +1,7 @@
 # Micro-typography test matrix
 
+> This is the 2026-07-28 phase-2 matrix. Its 257-page fixture references are historical. Current PDR acceptance evidence is maintained in `pdr_current_function_audit_20260729.md`.
+
 | Area | Automated evidence |
 | --- | --- |
 | Grapheme clusters | combining mark, emoji ZWJ, variation selector; 200 deterministic randomized sequences |

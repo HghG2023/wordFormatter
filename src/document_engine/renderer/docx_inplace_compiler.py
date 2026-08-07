@@ -103,7 +103,14 @@ class DocxInPlaceCompiler:
                 snapshot = _retain_snapshot(document, failure_snapshot) if retain_failure_snapshot else None
                 return _report("blocked", target, results, style_import, {}, started, template_package, failure_snapshot=snapshot)
             document.save(str(writing))
-            template_package = import_template_package_authority(writing, template_bundle.template_docx)
+            template_package = import_template_package_authority(
+                writing,
+                template_bundle.template_docx,
+                include_header_footer=any(
+                    intent.plugin == "header_footer" or intent.domain == "header_footer"
+                    for intent in refinement_plan.intents
+                ),
+            )
             if template_package["status"] == "blocked":
                 snapshot = _copy_failure_snapshot(writing, failure_snapshot) if retain_failure_snapshot else None
                 return _report("blocked", target, results, style_import, {}, started, template_package, failure_snapshot=snapshot)

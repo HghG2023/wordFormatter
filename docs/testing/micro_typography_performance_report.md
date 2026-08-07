@@ -1,5 +1,7 @@
 # Phase-2 performance report
 
+> Historical performance baseline. It is retained for reproducibility and does not assert that the current 263-page PDR passes end-to-end.
+
 Environment: Windows, Python 3.13 system test runtime, python-docx/lxml, deterministic single-threaded analysis.
 
 | Workload | Result |

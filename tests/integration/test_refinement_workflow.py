@@ -17,7 +17,9 @@ TEMPLATE = ROOT / "examples" / "enterprise" / "template_package"
 
 
 def _config() -> EngineConfig:
-    refinement = RefinementConfig()
+    # This suite intentionally exercises the full refinement surface. Engine
+    # defaults are now template-first and enable only table/image handling.
+    refinement = RefinementConfig.load(ROOT / "examples" / "refinement" / "company-report.yaml")
     refinement.field_update.update({"backend": "update_on_open", "fallback": "update_on_open", "require_fresh_results": False, "export_pdf": False})
     refinement.quality.update({"render_pdf": False, "visual_regression": False})
     return EngineConfig(

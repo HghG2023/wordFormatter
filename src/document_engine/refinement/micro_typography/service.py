@@ -247,7 +247,11 @@ def _package_hashes(path: Path, *, prefix: str) -> dict[str, str]:
     import hashlib
 
     with ZipFile(path) as package:
-        return {name: hashlib.sha256(package.read(name)).hexdigest() for name in sorted(package.namelist()) if name.startswith(prefix)}
+        return {
+            name: hashlib.sha256(package.read(name)).hexdigest()
+            for name in sorted(package.namelist())
+            if name.startswith(prefix) and not name.endswith("/")
+        }
 
 
 def _relationship_targets(path: Path) -> dict[str, str]:

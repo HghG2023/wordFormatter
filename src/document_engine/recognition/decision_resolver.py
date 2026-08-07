@@ -38,6 +38,7 @@ def resolve_decisions(
         confidence = decision.confidence
         repairs: list[Dict[str, Any]] = []
         review_reasons: list[str] = []
+        hierarchy_review_required = "heading_hierarchy_review_required" in decision.reason_codes
         block = blocks[decision.source_id]
         hard_role = _hard_fact_role(str(block.get("object_kind")), evidence.get(decision.source_id, []))
         if hard_role and role != hard_role:
@@ -77,7 +78,7 @@ def resolve_decisions(
                 repaired = 1
             elif heading_stack and proposed > heading_stack[-1] + 1:
                 repaired = heading_stack[-1] + 1
-            if repaired != proposed:
+            if repaired != proposed and not hierarchy_review_required:
                 repaired_role = f"heading.level_{repaired}"
                 repairs.append(_repair(original, repaired_role, repaired, "heading_level_repaired", "Heading hierarchy was repaired deterministically.", confidence, max(0.0, confidence - 0.05)))
                 role, level, confidence = repaired_role, repaired, max(0.0, confidence - 0.05)
@@ -94,6 +95,8 @@ def resolve_decisions(
                 role, level, confidence = "paragraph.normal", None, body_weight
 
         definition = get_role(role)
+        if hierarchy_review_required:
+            review_reasons.append("heading_hierarchy_inconsistent_after_global_validation")
         if confidence < review_threshold:
             review_reasons.append("confidence_below_review_threshold")
         if definition.requires_review or not definition.implemented:

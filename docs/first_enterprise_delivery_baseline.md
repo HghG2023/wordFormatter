@@ -1,5 +1,7 @@
 # 第一次企业级交付基线审计
 
+> 历史记录：本文保留首次交付时的基线事实，不代表当前产品状态。2026-07-29 代码和 PDR 结果见 `docs/testing/pdr_current_function_audit_20260729.md` 与 `docs/current_code_audit.md`。
+
 审计时间：2026-07-24
 
 基线分支：`EnterpriseProductVersion`（提交 `945102c`）

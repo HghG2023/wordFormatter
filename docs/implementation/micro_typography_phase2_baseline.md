@@ -1,5 +1,7 @@
 # Phase 2 baseline audit
 
+> Historical phase-2 baseline from 2026-07-28. Its 257-page render describes an earlier candidate, not the 263-page 2026-07-29 PDR run. Current evidence is in `docs/testing/pdr_current_function_audit_20260729.md`.
+
 ## Starting point
 
 - Branch base: phase-1 commit `1cecf5efff1c14487b5732017504f84a14e569f0`.

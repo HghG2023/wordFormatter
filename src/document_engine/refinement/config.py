@@ -23,13 +23,13 @@ class RefinementConfig:
         "reject_broken_nested_fields": True,
     })
     heading_numbering: Dict[str, Any] = field(default_factory=lambda: {
-        "enabled": True,
+        "enabled": False,
         "scheme": "chapter_decimal",
         "appendix_scheme": "alpha_decimal",
         "remove_manual_numbering": "safe_only",
     })
     caption: Dict[str, Any] = field(default_factory=lambda: {
-        "enabled": True,
+        "enabled": False,
         "upgrade_manual": True,
         "figure_position": "below",
         "table_position": "above",
@@ -38,14 +38,14 @@ class RefinementConfig:
         "unresolved_action": "review",
     })
     cross_reference: Dict[str, Any] = field(default_factory=lambda: {
-        "enabled": True,
+        "enabled": False,
         "replace_manual_number": True,
         "hyperlink": True,
         "enable_pageref": True,
         "unresolved_action": "review",
     })
     toc: Dict[str, Any] = field(default_factory=lambda: {
-        "enabled": True,
+        "enabled": False,
         "insert_if_missing": True,
         "existing_policy": "update",
         "levels": [1, 3],
@@ -54,42 +54,46 @@ class RefinementConfig:
         "insertion_anchor": "auto",
     })
     section: Dict[str, Any] = field(default_factory=lambda: {
-        "enabled": True,
-        "wide_table_landscape": True,
-        "front_matter_roman_pages": True,
+        "enabled": False,
+        "wide_table_landscape": False,
+        "front_matter_roman_pages": False,
         "body_page_start": 1,
     })
     table: Dict[str, Any] = field(default_factory=lambda: {
         "enabled": True,
+        "width_policy": "preserve",
         "repeat_header": True,
-        "allow_row_break": False,
-        "wide_table_policy": "landscape_section",
+        "row_break_policy": "auto",
+        "long_row_character_threshold": 320,
+        "wide_table_policy": "preserve",
     })
     image: Dict[str, Any] = field(default_factory=lambda: {
         "enabled": True,
         "preserve_aspect_ratio": True,
+        "max_width_inches": 6.0,
+        "floating_policy": "preserve",
         "min_effective_dpi": 150,
         "low_dpi_action": "review",
     })
-    formula: Dict[str, Any] = field(default_factory=lambda: {"enabled": True, "numbering": "chapter"})
+    formula: Dict[str, Any] = field(default_factory=lambda: {"enabled": False, "numbering": "chapter"})
     typography: Dict[str, Any] = field(default_factory=lambda: {
-        "enabled": True,
+        "enabled": False,
         "auto_fix": True,
         "normalization_rule_pack": "zh_company_report",
         "semantic_rules": "review",
     })
     micro_typography: Dict[str, Any] = field(default_factory=default_micro_typography_config)
-    front_matter: Dict[str, Any] = field(default_factory=lambda: {"enabled": True, "metadata": {}})
-    header_footer: Dict[str, Any] = field(default_factory=lambda: {"enabled": True})
-    list_formatting: Dict[str, Any] = field(default_factory=lambda: {"enabled": True})
-    paragraph_types: Dict[str, Any] = field(default_factory=lambda: {"enabled": True})
-    footnote_endnote: Dict[str, Any] = field(default_factory=lambda: {"enabled": True})
-    appendix: Dict[str, Any] = field(default_factory=lambda: {"enabled": True, "include_in_toc": True, "page_break_before": True})
-    bibliography: Dict[str, Any] = field(default_factory=lambda: {"enabled": True, "style": "preserve"})
+    front_matter: Dict[str, Any] = field(default_factory=lambda: {"enabled": False, "metadata": {}})
+    header_footer: Dict[str, Any] = field(default_factory=lambda: {"enabled": False})
+    list_formatting: Dict[str, Any] = field(default_factory=lambda: {"enabled": False})
+    paragraph_types: Dict[str, Any] = field(default_factory=lambda: {"enabled": False})
+    footnote_endnote: Dict[str, Any] = field(default_factory=lambda: {"enabled": False})
+    appendix: Dict[str, Any] = field(default_factory=lambda: {"enabled": False, "include_in_toc": True, "page_break_before": True})
+    bibliography: Dict[str, Any] = field(default_factory=lambda: {"enabled": False, "style": "preserve"})
     field_update: Dict[str, Any] = field(default_factory=lambda: {
-        "backend": "auto",
-        "fallback": "update_on_open",
-        "require_fresh_results": True,
+        "backend": "none",
+        "fallback": "none",
+        "require_fresh_results": False,
         "timeout_seconds": 120,
         "export_pdf": False,
     })

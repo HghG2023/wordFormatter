@@ -89,6 +89,19 @@ def test_refinement_config_strict_schema_and_precedence(tmp_path: Path) -> None:
     assert not RefinementConfig().plugin_enabled("does_not_exist")
 
 
+def test_default_refinement_scope_is_template_first_table_and_image_only() -> None:
+    config = RefinementConfig()
+    enabled = {name for name in config.plugin_sections() if config.plugin_enabled(name)}
+    assert enabled == {"table", "image"}
+    assert config.table["width_policy"] == "preserve"
+    assert config.table["row_break_policy"] == "auto"
+    assert config.image["preserve_aspect_ratio"] is True
+    assert config.image["floating_policy"] == "preserve"
+    assert config.field_update["backend"] == "none"
+    assert config.field_update["fallback"] == "none"
+    assert config.field_update["require_fresh_results"] is False
+
+
 @pytest.mark.parametrize(
     ("payload", "message"),
     [

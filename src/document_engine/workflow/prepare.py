@@ -276,6 +276,7 @@ def _artifact_map() -> Dict[str, str]:
         "rule_evidence": "rule_evidence.json",
         "decision_request": "decision_request.json",
         "decision_response": "decision_response.json",
+        "heading_hierarchy_report": "heading_hierarchy_report.json",
         "resolved_decisions": "resolved_decisions.json",
         "tree": "tree.json",
         "tree_validation_report": "tree_validation_report.json",

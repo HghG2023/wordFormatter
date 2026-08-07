@@ -518,8 +518,9 @@ class TablePlugin(BasePlugin):
                 reason="Apply measured-width, header-repeat, and row-splitting policy to a simple data table.",
                 value={
                     "repeat_header": bool(context.config.table.get("repeat_header", True)),
-                    "allow_row_break": bool(context.config.table.get("allow_row_break", False)),
-                    "content_measurement": True,
+                    "row_break_policy": str(context.config.table.get("row_break_policy", "auto")),
+                    "long_row_character_threshold": int(context.config.table.get("long_row_character_threshold", 320)),
+                    "width_policy": str(context.config.table.get("width_policy", "preserve")),
                 },
                 target_node_id=fact["node_id"],
             ))
@@ -569,7 +570,10 @@ class ImagePlugin(BasePlugin):
                 source_ids=[fact["source_id"]],
                 effects=ExpectedEffects(media_invariant=True, relationship_invariant=True),
                 reason="Fit inline images to the current text area without changing aspect ratio or media bytes.",
-                value={"max_width_inches": 6.0, "preserve_aspect_ratio": True},
+                value={
+                    "max_width_inches": float(context.config.image.get("max_width_inches", 6.0)),
+                    "preserve_aspect_ratio": bool(context.config.image.get("preserve_aspect_ratio", True)),
+                },
                 target_node_id=fact["node_id"],
             ))
         return plan

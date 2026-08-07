@@ -15,7 +15,7 @@ Automatic normalization is denied for fields/instructions, hyperlinks, revisions
 
 An empty-looking paragraph is not sufficient evidence. Deletion is denied when the paragraph is a table-cell requirement or contains section/page/column breaks, drawings, fields, bookmarks, comments, notes, revisions, content controls, OMML, hyperlinks, visual paragraph properties, or an unknown purpose.
 
-Only an additional member of a consecutive plain body-empty run is eligible, and it must carry an XML hash plus `paragraph_delta=-1`. Execution is bottom-to-top and actual delta must match exactly. The PDR visual gate demonstrated that structural safety does not guarantee visual desirability; all 18 eligible blank deletions were therefore rejected by a document-specific visual override.
+Only an additional member of a consecutive plain body-empty run is eligible, and it must carry an XML hash plus `paragraph_delta=-1`. Execution is bottom-to-top and actual delta must match exactly. The 2026-07-28 PDR visual gate and the early 2026-07-29 table-only rollback are historical evidence. The current default disables cleanup, and the successful PDR release executed zero cleanup operations.
 
 ## Publication gates
 
@@ -25,3 +25,5 @@ Only an additional member of a consecutive plain body-empty run is eligible, and
 4. Planned and actual paragraph deltas match.
 5. Fields, bookmarks, comments, revisions, SDTs, OMML, tables, sections, drawings, images, notes, relationships, package parts, and media hashes remain invariant unless explicitly budgeted.
 6. When Word rendering is available, page count, blank pages, clipping, overlap, and changed-page regions are reviewed before publication.
+
+The current PDR release passed all blocking gates with unchanged business text, 132/132 effective package parts, and 68/68 image relationships. Earlier 141→132 diagnostics remain evidence that no “successful formatting” claim is allowed when any gate fails.

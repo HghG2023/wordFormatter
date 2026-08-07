@@ -208,6 +208,8 @@ def _visible_token(element: Any) -> str | None:
         return "\n"
     if local == "noBreakHyphen":
         return "‑"
+    if local == "softHyphen":
+        return "\u00ad"
     return None
 
 

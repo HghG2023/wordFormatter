@@ -104,6 +104,17 @@ class StyleBindingResolver:
                 if entry:
                     chosen[role] = (entry, "semantic_role_fallback" if profile.style_for(role) is None else "explicit_profile_fallback", 1.0)
                     continue
+            # A DOCX template can contain a built-in heading style even when
+            # that level is not represented by an example paragraph and is
+            # therefore absent from the extracted semantic profile. Use that
+            # exact template-owned style only when no explicit profile mapping
+            # was supplied; an invalid explicit mapping must still block.
+            if explicit is None and role.startswith("heading.level_"):
+                level = role.rsplit("_", 1)[-1]
+                entry = catalog.resolve_unique(f"Heading {level}", "paragraph")
+                if entry:
+                    chosen[role] = (entry, "template_catalog_fallback", 0.95)
+                    continue
             if explicit and ("," in explicit or "，" in explicit):
                 issues.append({"code": "ambiguous_style_candidate_string", "semantic_role": role, "value": explicit})
             elif anchor:

@@ -7,6 +7,7 @@ _STRUCTURAL = frozenset({
     "instrText", "fldChar", "hyperlink", "ins", "del", "moveFrom", "moveTo",
     "sdt", "smartTag", "drawing", "pict", "object", "footnoteReference",
     "endnoteReference", "bookmark", "comment", "omml", "textbox", "tab", "br", "cr",
+    "noBreakHyphen", "softHyphen",
 })
 _TOKEN_TYPES = frozenset({
     "url", "email", "windows_path", "unix_path", "doi", "standard_number",

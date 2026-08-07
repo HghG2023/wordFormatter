@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from docx.document import Document as DocumentObject
+from docx.image.exceptions import UnrecognizedImageError
 from docx.image.image import Image as DocxImage
 from docx.oxml.ns import qn
 from docx.shared import Pt
@@ -205,7 +206,7 @@ def _image_metrics(blob: bytes, width_emu: int | None, height_emu: int | None) -
             "native_dpi_y": int(image.vert_dpi),
             "effective_dpi": round(min(effective), 2) if effective else None,
         }
-    except (ValueError, TypeError, AttributeError, ZeroDivisionError):
+    except (UnrecognizedImageError, ValueError, TypeError, AttributeError, ZeroDivisionError):
         return {"pixel_width": None, "pixel_height": None, "native_dpi_x": None, "native_dpi_y": None, "effective_dpi": None}
 
 

@@ -222,7 +222,14 @@ def _all_text_nodes(paragraph: Any) -> list[tuple[Any, int, int]]:
     position = 0
     for node in paragraph.iter():
         local = etree.QName(node).localname
-        value = node.text or "" if local == "t" else "\t" if local == "tab" else "\n" if local in {"br", "cr"} else None
+        value = (
+            node.text or "" if local == "t" else
+            "\t" if local == "tab" else
+            "\n" if local in {"br", "cr"} else
+            "‑" if local == "noBreakHyphen" else
+            "\u00ad" if local == "softHyphen" else
+            None
+        )
         if value is None:
             continue
         run = node

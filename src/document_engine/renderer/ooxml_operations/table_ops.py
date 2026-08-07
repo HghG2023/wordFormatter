@@ -7,7 +7,7 @@ from docx.oxml.ns import qn
 from lxml import etree
 
 from document_engine.renderer.source_locator import SourceLocator
-from document_engine.refinement.micro_typography.table_profile import header_row_count
+from document_engine.refinement.micro_typography.table_profile import header_row_count, header_row_selection
 
 from .base import execute_safely, first_source_ref
 
@@ -22,12 +22,24 @@ class TableOperationHandler:
                 raise ValueError("Table operations require SourceLocator")
             table = locator_or_indexes.resolve(first_source_ref(operation), expected_kind="table", verify_fingerprint=False)
             value = dict(operation.get("value") or {})
-            table.autofit = False
-            widths = _measured_widths(table)
-            _apply_grid_widths(table, widths)
+            width_policy = str(value.get("width_policy", "measure"))
+            if width_policy not in {"measure", "preserve"}:
+                raise ValueError(f"Unsupported table width policy: {width_policy}")
+            widths: list[int] = []
+            if width_policy == "measure":
+                table.autofit = False
+                widths = _measured_widths(table)
+                _apply_grid_widths(table, widths)
             header_rows = _repeat_header(table, bool(value.get("repeat_header", True)))
-            rows = _allow_row_break(table, bool(value.get("allow_row_break", False)))
-            actual = {"status": "written", "grid_widths_twips": widths, "header_rows": header_rows, "rows_updated": rows}
+            row_policy = str(value.get("row_break_policy", ""))
+            if row_policy:
+                rows = _apply_simple_row_break_policy(table, row_policy, int(value.get("long_row_character_threshold", 320)))
+            else:
+                rows = _allow_row_break(table, bool(value.get("allow_row_break", False)))
+            actual = {
+                "status": "written", "width_policy": width_policy, "grid_widths_twips": widths,
+                "header_rows": header_rows, "rows_updated": rows,
+            }
             return actual, {"table_delta": 0, "layout_changed": True}, [{"kind": "table", **actual}]
 
         return execute_safely(operation, run)
@@ -50,7 +62,8 @@ class TableProfileOperationHandler:
             if not profile.get("enabled", False):
                 return {"status": "reused", "reason": "profile_disabled"}, {}, []
             changed = _apply_style_name(table, profile.get("style_name"))
-            headers = header_row_count(table, profile)
+            header_selection = header_row_selection(table, profile)
+            headers = int(header_selection["count"])
             changed += _set_repeating_header_rows(table, headers if profile.get("repeat_header", True) else 0)
             changed += _apply_row_break_policy(table, profile, headers)
             cell_count = 0
@@ -65,13 +78,17 @@ class TableProfileOperationHandler:
                     changed += _apply_cell_profile(cell, profile)
                     for paragraph in cell.paragraphs:
                         paragraph_count += 1
-                        changed += _apply_cell_paragraph_profile(paragraph, profile)
+                        changed += _apply_cell_paragraph_profile(paragraph, profile, header=row_index < headers)
                         for text_run in (node for node in paragraph._p.iter() if etree.QName(node).localname == "r"):
                             changed += _apply_plain_text_run_profile(text_run, profile, row_index < headers)
+            header_bold = _apply_validated_header_bold_once(table, profile, header_selection)
+            changed += int(header_bold["changed_run_count"])
             actual = {
                 "status": "written" if changed else "reused",
                 "changed_property_count": changed,
                 "header_rows": headers,
+                "header_validation": header_selection,
+                "header_bold": header_bold,
                 "cell_count": cell_count,
                 "paragraph_count": paragraph_count,
                 "style_name": table.style.name if table.style is not None else None,
@@ -147,6 +164,26 @@ def _allow_row_break(table: Any, allowed: bool) -> int:
     return len(table.rows)
 
 
+def _apply_simple_row_break_policy(table: Any, policy: str, threshold: int) -> int:
+    if policy not in {"allow", "avoid", "auto", "preserve"}:
+        raise ValueError(f"Unsupported table row break policy: {policy}")
+    if policy == "preserve":
+        return 0
+    updated = 0
+    for index, row in enumerate(table.rows):
+        allowed = policy == "allow" or (policy == "auto" and index > 0 and sum(len(cell.text) for cell in _unique_row_cells(row)) >= max(1, threshold))
+        tr_pr = row._tr.get_or_add_trPr()
+        existing = [child for child in tr_pr if etree.QName(child).localname == "cantSplit"]
+        if allowed and existing:
+            for child in existing:
+                tr_pr.remove(child)
+                updated += 1
+        elif not allowed and not existing:
+            tr_pr.append(OxmlElement("w:cantSplit"))
+            updated += 1
+    return updated
+
+
 def _apply_style_name(table: Any, style_name: Any) -> int:
     if not style_name:
         return 0
@@ -207,7 +244,10 @@ def _apply_row_break_policy(table: Any, profile: dict[str, Any], header_rows: in
 
 def _apply_cell_profile(cell: Any, profile: dict[str, Any]) -> int:
     tc_pr = cell._tc.get_or_add_tcPr()
-    changed = _set_child_value(tc_pr, "vAlign", "val", profile.get("vertical_alignment", "center"))
+    vertical_alignment = str(profile.get("vertical_alignment", "center"))
+    changed = 0
+    if vertical_alignment != "preserve":
+        changed += _set_child_value(tc_pr, "vAlign", "val", vertical_alignment)
     for child in list(tc_pr):
         if etree.QName(child).localname == "noWrap":
             tc_pr.remove(child)
@@ -224,9 +264,14 @@ def _apply_cell_profile(cell: Any, profile: dict[str, Any]) -> int:
     return changed
 
 
-def _apply_cell_paragraph_profile(paragraph: Any, profile: dict[str, Any]) -> int:
+def _apply_cell_paragraph_profile(paragraph: Any, profile: dict[str, Any], *, header: bool) -> int:
     p_pr = paragraph._p.get_or_add_pPr()
-    changed = _set_child_value(p_pr, "jc", "val", profile.get("horizontal_alignment", "center"))
+    requested_alignment = str(profile.get("horizontal_alignment", "center"))
+    if requested_alignment == "auto":
+        requested_alignment = _automatic_table_alignment(paragraph.text, header=header)
+    changed = 0
+    if requested_alignment != "preserve":
+        changed += _set_child_value(p_pr, "jc", "val", requested_alignment)
     indentation = dict(profile.get("indentation_pt") or {})
     ind = _child(p_pr, "ind")
     changed += _set_attr(ind, "left", _points_to_twips(indentation.get("left", 0)))
@@ -237,8 +282,10 @@ def _apply_cell_paragraph_profile(paragraph: Any, profile: dict[str, Any]) -> in
     spacing = _child(p_pr, "spacing")
     changed += _set_attr(spacing, "before", _points_to_twips(spacing_values.get("before", 0)))
     changed += _set_attr(spacing, "after", _points_to_twips(spacing_values.get("after", 0)))
-    changed += _set_attr(spacing, "line", round(float(profile.get("line_spacing", 1.0)) * 240))
-    changed += _set_attr(spacing, "lineRule", "auto")
+    line_spacing = profile.get("line_spacing", 1.0)
+    if line_spacing is not None:
+        changed += _set_attr(spacing, "line", round(float(line_spacing) * 240))
+        changed += _set_attr(spacing, "lineRule", "auto")
     changed += _set_child_value(p_pr, "snapToGrid", "val", "0")
     if profile.get("clear_tab_stops", True):
         for child in list(p_pr):
@@ -268,13 +315,86 @@ def _apply_plain_text_run_profile(run: Any, profile: dict[str, Any], header: boo
         for slot in ("val", "eastAsia", "bidi"):
             if languages.get(slot):
                 changed += _set_attr(lang, slot, languages[slot])
-    half_points = round(float(profile.get("font_size_pt", 10.5)) * 2)
-    changed += _set_child_value(r_pr, "sz", "val", half_points)
-    changed += _set_child_value(r_pr, "szCs", "val", half_points)
-    header_values = dict(profile.get("header") or {}) if header else dict(profile.get("body") or {})
-    if "bold" in header_values:
-        changed += _set_child_value(r_pr, "b", "val", "1" if header_values["bold"] else "0")
+    font_size = profile.get("font_size_pt")
+    if font_size is not None:
+        half_points = round(float(font_size) * 2)
+        changed += _set_child_value(r_pr, "sz", "val", half_points)
+        changed += _set_child_value(r_pr, "szCs", "val", half_points)
+    # Header bold is deliberately handled once per table after top-position
+    # validation.  Body bold remains available only through an explicit profile.
+    body_values = dict(profile.get("body") or {})
+    if not header and "bold" in body_values:
+        changed += _set_child_value(r_pr, "b", "val", "1" if body_values["bold"] else "0")
     return changed
+
+
+def _apply_validated_header_bold_once(
+    table: Any,
+    profile: dict[str, Any],
+    selection: dict[str, Any],
+) -> dict[str, Any]:
+    header = dict(profile.get("header") or {})
+    if "bold" not in header:
+        return {"status": "not_requested", "passes": 0, "changed_run_count": 0}
+    if not bool(header.get("bold_once", True)):
+        return {"status": "disabled", "passes": 0, "changed_run_count": 0}
+    count = int(selection.get("count", 0))
+    if count <= 0 or not bool(selection.get("position_valid", False)):
+        return {
+            "status": "skipped",
+            "passes": 0,
+            "changed_run_count": 0,
+            "reason": "No validated leading header row is available.",
+        }
+    maximum_characters = max(1, int(header.get("max_cell_characters", 48)))
+    header_cells = [
+        cell
+        for row in table.rows[:count]
+        for cell in _unique_row_cells(row)
+    ]
+    longest_cell = max((len(cell.text.strip()) for cell in header_cells), default=0)
+    if longest_cell > maximum_characters:
+        return {
+            "status": "skipped",
+            "passes": 0,
+            "changed_run_count": 0,
+            "reason": "A header cell is too long for safe direct bold without a reflow risk.",
+            "longest_cell_characters": longest_cell,
+            "limit": maximum_characters,
+        }
+    changed = 0
+    seen_runs: set[Any] = set()
+    requested = bool(header["bold"])
+    for cell in header_cells:
+        for paragraph in cell.paragraphs:
+            for run in (node for node in paragraph._p.iter() if etree.QName(node).localname == "r"):
+                if run in seen_runs:
+                    continue
+                seen_runs.add(run)
+                if not any(etree.QName(node).localname == "t" and (node.text or "") for node in run.iter()):
+                    continue
+                r_pr = next((child for child in run if etree.QName(child).localname == "rPr"), None)
+                if r_pr is None:
+                    r_pr = OxmlElement("w:rPr")
+                    run.insert(0, r_pr)
+                changed += _set_child_value(r_pr, "b", "val", "1" if requested else "0")
+    return {
+        "status": "written" if changed else "reused",
+        "passes": 1,
+        "validated_position": "top",
+        "row_count": count,
+        "changed_run_count": changed,
+        "longest_cell_characters": longest_cell,
+        "limit": maximum_characters,
+    }
+
+
+def _automatic_table_alignment(text: str, *, header: bool) -> str:
+    if header:
+        return "center"
+    value = (text or "").strip()
+    narrative_punctuation = "。；;！？!?\n"
+    return "left" if len(value) > 24 or any(mark in value for mark in narrative_punctuation) else "center"
 
 
 def _unique_cells(table: Any) -> list[Any]:

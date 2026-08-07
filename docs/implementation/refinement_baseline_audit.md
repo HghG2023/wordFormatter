@@ -1,5 +1,7 @@
 # Refinement baseline audit
 
+> Historical record for commit `5361cbd` on 2026-07-28. Do not use its test counts or platform findings as current status; see `docs/testing/pdr_current_function_audit_20260729.md`.
+
 Audit date: 2026-07-28. Baseline commit: `5361cbd03ee1b9ff014acedb03da22c933de906b`.
 
 ## Verified baseline

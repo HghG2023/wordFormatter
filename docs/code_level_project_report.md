@@ -1,96 +1,42 @@
 # 项目代码层面说明报告
 
-## 1. 主线边界
+更新日期：2026-07-29。
 
-`EnterpriseProductVersion` 分支只保留企业产品主线工程：
+## 主线与入口
 
-```text
-src/document_engine
-```
+主线包为 `src/document_engine`，正式入口为 `python -m document_engine.cli.main`，工作流由 `workflow/process.py`、`prepare.py` 和 `compile.py` 组织。兼容入口仍在仓库中，但不是当前 CLI 的验收依据。
 
-CLI 唯一入口：
-
-```powershell
-python -m document_engine.cli.main
-```
-
-根目录旧入口和历史兼容目录已从该分支移除。后续产品功能、修复和扩展应进入 `src/document_engine` 对应模块。
-
-## 2. 主线流水线
-
-当前代码主流程为：
+## 当前调用链
 
 ```text
-input/raw -> recognition -> tree -> render_tree -> renderer -> quality
-                     template -> render_tree
+DOCX 安全检查/快照
+  -> Ordered Block Stream / RawDocument / Features
+  -> Evidence / Provider / 全局标题层级校验 / Resolver
+  -> DocumentTree
+  -> 模板 StyleCatalog / StyleBinding
+  -> 基础 RenderTree
+  -> refinement inventory / plan / operation graph
+  -> 原位事务执行
+  -> 字段终结
+  -> 内容、结构、媒体、关系、布局和质量门禁
+  -> 原子发布
 ```
 
-核心产物包括：
+Renderer 不负责重新猜测语义；样式角色来自 DocumentTree 和唯一 StyleBinding。refinement 通过 `RefinementPlanCompiler` 合入 RenderTree，而非绕过主树直接运行。
 
-- `raw_document.json`
-- `recognize.json`
-- `tree.json`
-- `render.json`
-- `render_report.json`
-- `quality_report.json`
-- `quality_report.html`
-- `audit_log.json`
-- `styled.docx`
-- `run_result.json`
+## 主要模块
 
-## 3. 模块说明
+- `input`、`raw`：DOCX 包、块流、源引用、事实和特征。
+- `recognition`：规则证据、Provider、决策哈希、全局标题层级校验和 Resolver。
+- `tree`：DocumentTree 构建与校验。
+- `template`、`template_style`：真实模板样式、锚点、依赖与绑定。
+- `refinement`：原生 Word 清单、插件计划、冲突/依赖和微排版。
+- `render_tree`、`renderer`：声明式操作、注册处理器、原位事务、字段终结。
+- `quality`、`review`：完整性、结构、字段、布局、视觉和审阅报告。
+- `workflow`、`cli`、`batch`：正式编排、命令行和批处理。
 
-- `raw`：统一 RawDocument / RawItem 模型和序列化。
-- `input`：DOCX、TXT、Markdown、OCR JSON、PDF 输入适配。
-- `recognition`：规则识别与 AI 扩展边界。
-- `tree`：DocumentTree 构建、校验和序列化。
-- `template`：JSON profile、标准 DOCX bundle 和模板仓库 UID 加载。
-- `template_style`：模板扫描、样式锚点识别、校验和仓库存储。
-- `numbering`：标题、图、表、公式编号。
-- `caption`：题注和目标对象绑定。
-- `reference`：引用候选检测。
-- `layout`：布局操作生成。
-- `render_tree`：RenderTree 构建、校验和序列化。
-- `renderer`：in-place / rebuild DOCX 渲染和样式复制。
-- `quality`：质量报告和问题归并。
-- `batch`：批处理入口和汇总。
-- `cli`：命令行入口。
+## 最新实测边界
 
-## 4. 模板策略
+自动测试为 `168 passed, 1 skipped`。当前真实 PDR 已完成准备、决策、全文标题层级校验、DocumentTree、公司模板 StyleBinding、refinement、原位编译、完整性门禁和原子发布。正式状态为 `review_required`，4227 个渲染操作成功、0 失败；132/132 有效包部件、107/107 表格和 68/68 图片关系保持一致。107 张表都只执行一次顶部表头加粗；规则模式下 130 个标题结构异常进入复核。默认只启用表格与图片增强，其他增强由模板和显式配置决定。
 
-默认模板为：
-
-```text
-examples/templates/default/template_profile.json
-```
-
-标准 DOCX 模板包必须包含：
-
-```text
-template.docx
-template_profile.json
-```
-
-历史样式映射文件不再作为兼容输入。需要复用真实 Word 样式时，应通过 `build-template` 建立模板锚点仓库，再用 `template_uid` 处理文档。
-
-## 5. 识别策略
-
-默认识别模式为 `rules`。`ai_rules` 保留为主线 AI provider 的显式扩展位，但不会导入历史 AI 模块。
-
-## 6. 渲染策略
-
-渲染器只消费 RenderTree，不重新识别文档结构。样式复制由 `renderer.style_copy` 中的主线 `python-docx` 样式 XML 后端执行。未来如需 Word COM 或 OOXML 高保真后端，应在 `src/document_engine/renderer` 下实现。
-
-## 7. 验证状态
-
-当前测试覆盖：
-
-- RawDocument 序列化。
-- 中文标题和题注规则识别。
-- DocumentTree 构建和标题层级修复。
-- NumberingEngine。
-- TemplateProfile 加载和校验。
-- RenderTree 构建。
-- QualityChecker。
-- DOCX 端到端处理。
-- 主线 tree/render/quality 闭环。
+完整逐节点证据见 `docs/project_flow/flow_registry.yaml`，详细报告见 `docs/testing/pdr_current_function_audit_20260729.md`。

@@ -93,6 +93,8 @@ def canonical_package_fingerprint(path: str | Path) -> str:
     ignored = {"docProps/core.xml", "docProps/app.xml"}
     with zipfile.ZipFile(path) as archive:
         for name in sorted(set(archive.namelist()) - ignored):
+            if name.endswith("/"):
+                continue
             payload = archive.read(name)
             if name.endswith(".xml"):
                 try:
@@ -205,15 +207,32 @@ def _logical_text(element: Any) -> str:
             if any(ancestor is not element and etree.QName(ancestor).localname == "fldSimple" for ancestor in node.iterancestors()):
                 continue
             tokens.append(node.text or "")
-        elif local == "tab":
+        elif local == "tab" and _is_run_content(node, element):
             tokens.append("\t")
         elif local in {"br", "cr"}:
             tokens.append("\n")
+        elif local == "noBreakHyphen":
+            tokens.append("‑")
+        elif local == "softHyphen":
+            tokens.append("\u00ad")
     return "".join(tokens)
 
 
 def _plain_visible(element: Any) -> str:
-    return "".join((node.text or "") if etree.QName(node).localname == "t" else "\t" if etree.QName(node).localname == "tab" else "\n" if etree.QName(node).localname in {"br", "cr"} else "" for node in element.iter())
+    values = {"tab": "\t", "br": "\n", "cr": "\n", "noBreakHyphen": "‑", "softHyphen": "\u00ad"}
+    return "".join(
+        (node.text or "") if etree.QName(node).localname == "t"
+        else values.get(etree.QName(node).localname, "") if _is_run_content(node, element)
+        else ""
+        for node in element.iter()
+    )
+
+
+def _is_run_content(node: Any, boundary: Any) -> bool:
+    return any(
+        ancestor is not boundary and etree.QName(ancestor).localname == "r"
+        for ancestor in node.iterancestors()
+    )
 
 
 def _table_hashes(path: str | Path) -> list[str]:

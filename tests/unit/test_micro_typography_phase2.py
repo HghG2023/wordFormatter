@@ -17,6 +17,7 @@ from document_engine.refinement.micro_typography.analyzer import MicroTypography
 from document_engine.refinement.micro_typography.configuration import resolve_micro_typography_config
 from document_engine.refinement.micro_typography.hashing import business_content_hash, exact_visible_text_hash
 from document_engine.refinement.micro_typography.policy_resolver import TextPolicyResolver
+from document_engine.refinement.micro_typography.planner import MicroTypographyPlanner
 from document_engine.refinement.micro_typography.profiles.defaults import default_micro_typography_config
 from document_engine.refinement.micro_typography.profiles.registry import ProfileRegistry
 from document_engine.refinement.micro_typography.segmentation.grapheme_segmenter import grapheme_boundaries, segment_graphemes
@@ -24,7 +25,7 @@ from document_engine.refinement.micro_typography.segmentation.script_segmenter i
 from document_engine.refinement.micro_typography.segmentation.token_classifier import classify_tokens
 from document_engine.refinement.micro_typography.service import MicroTypographyService
 from document_engine.refinement.micro_typography.contracts import ContextPath, LanguageSpan
-from document_engine.refinement.contracts import TextSpan
+from document_engine.refinement.contracts import RefinementIntent, TextSpan
 from document_engine.renderer.operation_registry import default_operation_registry
 from document_engine.cli.main import _config_from_args, build_parser
 
@@ -32,6 +33,22 @@ from document_engine.cli.main import _config_from_args, build_parser
 def _config(*, cleanup: bool = False, blanks: bool = False) -> dict:
     value = default_micro_typography_config()
     value["enabled"] = True
+    value["table_defaults"]["enabled"] = False
+    value["language_profiles"] = {
+        "zh_hans": {
+            "scripts": ["Han"],
+            "fonts": {"eastAsia": "宋体"},
+            "lang": {"eastAsia": "zh-CN"},
+        },
+        "latin_default": {
+            "scripts": ["Latin", "Greek", "Cyrillic"],
+            "fonts": {"ascii": "Times New Roman", "hAnsi": "Times New Roman"},
+            "lang": {"val": "en-US"},
+        },
+    }
+    value["location_profiles"] = {
+        "table_body": {"container": "table_cell", "roles": ["table.body"], "preserve_manual_emphasis": True},
+    }
     value["cleanup"]["spaces"]["enabled"] = cleanup
     value["cleanup"]["tabs"]["enabled"] = cleanup
     value["cleanup"]["blank_paragraphs"]["enabled"] = blanks
@@ -75,6 +92,21 @@ def test_profile_registry_merges_inheritance_and_rejects_cycles() -> None:
     assert registry.resolve("child")["fonts"] == {"ascii": "C", "eastAsia": "B"}
     with pytest.raises(ValueError, match="cycle"):
         ProfileRegistry({"a": {"extends": "b"}, "b": {"extends": "a"}})
+
+
+def test_default_micro_profile_is_table_only_and_template_first() -> None:
+    config = resolve_micro_typography_config({"enabled": True})
+    table = config["table_defaults"]
+    assert table["enabled"] is True
+    assert table["style_name"] is None
+    assert table["fonts"] == {}
+    assert table["languages"] == {}
+    assert table["font_size_pt"] is None
+    assert table["horizontal_alignment"] == "auto"
+    assert table["row_break_policy"] == "auto"
+    assert table["cleanup"]["enabled"] is False
+    assert config["language_profiles"] == {}
+    assert config["location_profiles"] == {}
 
 
 def test_strict_configuration_and_policy_property_trace() -> None:
@@ -158,8 +190,27 @@ def test_unified_table_profile_formats_cleans_and_is_idempotent(tmp_path: Path) 
     config = _config()
     config["table_defaults"]["enabled"] = True
     config["table_defaults"]["style_name"] = "Table Grid"
+    config["table_defaults"]["fonts"] = {
+        "ascii": "Times New Roman", "hAnsi": "Times New Roman",
+        "eastAsia": "宋体", "cs": "Times New Roman",
+    }
+    config["table_defaults"]["languages"] = {"val": "en-US", "eastAsia": "zh-CN"}
+    config["table_defaults"]["font_size_pt"] = 10.5
+    config["table_defaults"]["format_protected_text"] = True
+    config["table_defaults"]["horizontal_alignment"] = "center"
     config["table_defaults"]["row_break_policy"] = "auto"
     config["table_defaults"]["long_row_character_threshold"] = 100
+    config["table_defaults"]["cleanup"].update({
+        "enabled": True,
+        "trim_cell_edges": True,
+        "collapse_redundant_spaces": True,
+        "remove_manual_line_breaks": True,
+        "remove_redundant_tabs": True,
+        "delete_redundant_empty_paragraphs": True,
+    })
+    planned = MicroTypographyPlanner(config).plan(MicroTypographyAnalyzer(config).analyze(source))
+    assert planned.intents
+    assert all(RefinementIntent.from_dict(intent) for intent in planned.intents)
     service = MicroTypographyService(config)
     first = service.apply(source, first_output, report_dir=tmp_path / "table-reports-first")
     assert first["status"] == "passed"
@@ -251,6 +302,28 @@ def test_dry_run_writes_reports_but_no_output(tmp_path: Path) -> None:
     assert result["status"] == "planned"
     assert not target.exists()
     assert (tmp_path / "reports" / "micro_typography_plan.json").exists()
+
+
+def test_no_break_hyphen_has_consistent_visible_span_mapping(tmp_path: Path) -> None:
+    source = tmp_path / "no-break-hyphen.docx"
+    output = tmp_path / "no-break-hyphen-output.docx"
+    document = Document()
+    paragraph = document.add_paragraph()
+    run = paragraph.add_run("图4")
+    run._r.append(OxmlElement("w:noBreakHyphen"))
+    run.add_text("8\u2003激光载荷软件框架")
+    document.save(source)
+
+    config = _config()
+    analysis = MicroTypographyAnalyzer(config).analyze(source)
+    item = analysis.paragraphs[0]
+    assert item.text == "图4‑8\u2003激光载荷软件框架"
+    hyphen = next(span for span in item.language_spans if "‑" in span.sample)
+    assert hyphen.protected is True
+    assert "structure:noBreakHyphen" in hyphen.protection_reasons
+    result = MicroTypographyService(config).apply(source, output, report_dir=tmp_path / "reports")
+    assert result["status"] == "passed"
+    assert output.exists()
 
 
 def test_random_grapheme_partitions_never_split_clusters() -> None:

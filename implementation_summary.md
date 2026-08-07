@@ -1,47 +1,24 @@
-# Context-aware micro-typography phase 2 — implementation summary
+# 当前实现摘要
 
-## Delivery
+更新日期：2026-07-29；代码：`feat/unified-table-formatting` / `dfdc297286a25e978762c122263ad0971fd5a5de`。
 
-Phase 2 incrementally extends the phase-1 refinement subsystem with location-aware Unicode segmentation, script/language/token analysis, protected spans, property-level policy resolution, exact cleanup plans, registered run/span/paragraph OOXML operations, dual content hashes, structural gates, idempotency, CLI/API integration, and Word visual convergence evidence.
+## 已实现
 
-## Key code
+当前主线已经具备从安全 DOCX 输入、有序结构提取、规则/Provider 决策、DocumentTree、真实模板 StyleBinding、RenderTree 到原位事务渲染和完整性门禁的闭环。refinement 提供域、书签、编号、节、表格、图片、题注、页眉页脚、脚注尾注及微排版计划；字段终结支持 Word COM、LibreOffice 和 update-on-open。
 
-- `src/document_engine/refinement/micro_typography/`: contracts, configuration, grapheme/script/language/token/protection analysis, context analyzer, policy resolver, cleanup classifier, planner, plugin, and phase-2-only service.
-- `src/document_engine/renderer/ooxml_operations/`: character-profile, exact-span, safe-empty, and review handlers registered in the existing registry.
-- `src/document_engine/quality/`: text fidelity, cleanup integrity, plan contract, and layout convergence reports.
-- Existing config, context, orchestrator, conflict detector, source locator, CLI, prepare/compile workflow, artifacts, and dependencies were extended in place.
+当前默认细节增强只启用表格与图片。`micro.apply_table_profile` 默认保留模板样式、字体、字号和列宽，只在顶部连续 1–2 行内识别表头并集中加粗一次，同时处理重复表头、自动行拆分、内容感知对齐与单元格边距；文本清理和其他增强默认关闭。标题首次识别后会统一审计全文层级，AI 模式只允许异常标题降级，规则模式保守报告复核。
 
-## Phase-1 issues fixed
+## 最新验证
 
-- Unicode grapheme safety replaces regex-only character assumptions.
-- Table-cell paragraphs have stable table addresses.
-- Local plugin dependencies survive deterministic intent-ID assignment.
-- Table-cell conflict ownership is cell-specific.
-- The legacy whitespace writer yields to phase 2 when enabled.
-- New artifacts exist even when disabled, preserving artifact-map iteration compatibility.
+- 自动测试：`168 passed, 1 skipped in 22.21s`。
+- 真实 PDR：107 个表格、39 个节、132 个有效包部件、68 个图片关系。
+- 正式 CLI：状态 `review_required`，已发布 `styled.docx`；4227 个渲染操作成功，0 个失败。
+- 完整性：内容、结构、媒体、关系和模板验证通过；107 个表格微排版操作全部成功、每表表头加粗最多一次且没有清理操作。
+- 复核项：130 个标题结构异常、2 个源文档既有断链引用和 14 个低 DPI 图片，均非阻断。
+- 视觉检查：只检查指定 10 页最终输出，未见表格越界、重叠、边框丢失或不可接受分页碎裂。
 
-## Safety and capabilities
+## 当前判断
 
-Supported scripts: Han, Latin, digits, Common/Inherited, Greek, Cyrillic, Japanese, Korean, Arabic/Hebrew safe fallback, emoji, and unknown fallback. Profiles select by part/container/role/script/token/object, merge per property, and expose traces/hashes. Exact cleanup protects English word boundaries, code, paths, URLs, DOI, standards, versions, models, number-unit pairs, NBSP, fields, formulas, revisions, controls, links, and drawings.
+表格和图片处理能力已经通过真实复杂文档端到端执行，复杂包无损保存与原子发布门禁通过。当前输出可展示项目实际状态，但 `review_required` 仍需文档责任人确认非阻断复核项。
 
-The actual PDR output preserves its established fonts and applies only 39 exact whitespace changes. Eighteen plain consecutive blank paragraphs were structurally eligible but rejected by the visual gate. Two table-header gaps were preserved as review items.
-
-## Verification
-
-- Business content hash: invariant.
-- Exact change manifest: 39/39 matched.
-- Fields/bookmarks/comments/revisions/SDTs/OMML/tables/sections/drawings/images/notes: zero delta.
-- Media hashes and relationship targets: invariant.
-- Final Word render: 257 pages; 247 pixel-identical, 10 localized changed pages, maximum 1.763224% changed pixels; no new blank pages, clipping, overlap, or overflow.
-- Second final run: 0 intents, 0 changed operations.
-- Generated 1,000-page analyzer fixture: 2.35 seconds.
-- Full release suite: `153 passed, 1 skipped in 23.04s`.
-- Syntax/import gate: `python -m compileall -q src` passed.
-
-## Environment status
-
-Microsoft Word 16 was available and used for the final visual gate. LibreOffice was not installed, so no LibreOffice claim is made. The repository has no configured linter/type checker; compileall and pytest are used.
-
-## Remaining conservative limits
-
-Complex drawing/textbox/SmartArt/OLE content, revisions, complex hyperlinks, OMML, and bidi spans are preserved/reviewed rather than automatically rewritten. Header/footer and note text are audit-only by default. See `docs/implementation/micro_typography_known_limitations.md`.
+完整证据见 `docs/testing/pdr_current_function_audit_20260729.md` 和 `docs/project_flow/`。2026-07-28 的 257 页微排版报告保留为历史记录，不再作为当前状态摘要。

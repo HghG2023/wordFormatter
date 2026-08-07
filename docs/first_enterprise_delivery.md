@@ -1,27 +1,26 @@
-# 首个企业交付说明
+# 企业交付能力与限制
 
-本次交付完成了正式 DOCX 原位语义编译路径，并保留历史入口的兼容性。
+当前基线：2026-07-29，`dfdc297`。
 
-## 已完成
+## 已交付代码能力
 
-- DOCX ZIP 安全检查、包清单和 body 有序块流。
-- RawDocument v2、结构化 SourceReference、特征报告和可解释规则证据。
-- Provider-neutral request/response、OpenAI-compatible/File/Callback/RuleOnly/Composite Provider，以及默认关闭的 Agent Skill 桥接契约。
-- Resolver 的硬事实约束、文档标题冲突、六级标题修复、正文保护和图表题评分绑定。
-- DocumentTree v3、恢复/校验以及未实现角色透传复核。
-- StyleCatalog、严格 StyleBinding、依赖收集、样式/编号导入和冲突阻断。
-- RenderTree v3、逐操作结果、完整审计链和 in-place DOCX 编译。
-- 可见文本、图片、表格、关系、XML、样式和重新打开完整性门禁。
-- `process`、`prepare`、`compile`、`validate-template` 和 `inspect-docx` CLI。
-- 单元、Contract、集成、幂等、回归与性能基线。
+- DOCX ZIP/关系安全检查、包清单、body 有序块流、RawDocument v2 和结构化 SourceReference。
+- 特征、规则证据、Provider-neutral 决策、全文标题层级校验、Resolver、DocumentTree v3。
+- 真实模板 StyleCatalog、锚点、严格 StyleBinding 和样式/编号依赖导入。
+- RenderTree v3、refinement 原生清单/计划/操作图、事务执行和原子发布。
+- 标题/附录编号、TOC、SEQ/REF/PAGEREF、节/页码、页眉页脚、列表、表格、图片、题注、公式、注释和微排版处理器。
+- Word COM、LibreOffice、update-on-open 字段后端，以及字段新鲜度状态。
+- 业务文本、精确变更、对象数、包部件、媒体、关系、字段、布局和视觉报告门禁。
+- 模板优先的表格默认配置：顶部连续 1–2 行表头校验、每表单次加粗、重复表头、自动行拆分、内容感知对齐和单元格边距；不默认覆盖样式、字体、字号或列宽。
 
-## 已知限制
+## 当前交付状态与限制
 
-- 首次企业范围只接受 DOCX 进入正式高保真主链路；历史 TXT/Markdown 等适配器不作为本次验收主路径。
-- 目录、参考文献、附录、公式题注等角色已注册但尚未实现完整排版；被识别时安全透传并要求复核。
-- 不插入或重写 TOC/REF/SEQ/PAGEREF，不执行宏或模板内嵌代码。
-- 不重新布局浮动对象，不执行图片缩放，复杂 Word 特性只保证不被删除并通过包级校验。
-- OpenAI Responses 与 DashScope 兼容 Chat Provider 均使用 mock Contract 测试；真实付费 API、网络可用性和未来 Agent Skill 平台均不作为验收依赖。
-- 性能基线证明 1,000/5,000 段处理近似线性，但不等同于宣称完成 1,000 页生产 SLA。
+- 真实 PDR 已完成公司模板绑定、107 个表格处理、图片审计、完整性门禁和 `styled.docx` 发布，状态为 `review_required`。
+- 386 个标题完成全文统一比较；规则模式保守报告 130 个异常来源，AI 模式只允许异常标题保持或降级，禁止升级。
+- 2 个断链引用来自源文档且没有新增或恶化；14 个图片低于 150 DPI，交付前需人工确认。
+- 默认只启用表格和图片增强；其他增强不设置默认配置，以模板和显式配置为主。
+- 输出只抽查 10 页，未执行全 287 页、Linux/macOS 或 LibreOffice 视觉验收。
+- AI Provider 的实现和标题仅降级路径有契约/回调测试，但本次 rules-only 测试不构成在线 AI 可用性证明。
+- PDF/OCR 高保真输入、宏执行、浮动对象重排、Linux/macOS 和 LibreOffice 真实运行不在当前已验收范围。
 
-变更以分支 `feat/enterprise-docx-semantic-pipeline` 的最终提交为准。
+自动测试通过不等于无需复核。正式发布仍必须通过包/媒体门禁、重新打开和规定页面视觉检查；本次均已完成到 `review_required`。详见 `docs/testing/pdr_current_function_audit_20260729.md`。

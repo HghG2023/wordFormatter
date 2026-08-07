@@ -1,5 +1,7 @@
 # WordFormatter 企业 DOCX 语义编译器
 
+> 当前状态（2026-07-29）：代码基线 `dfdc297` 加当前工作区修复，自动测试 `168 passed, 1 skipped in 22.21s`。真实 PDR + 公司模板的正式运行已发布 `styled.docx`，状态为 `review_required`；4227 个渲染操作全部成功，内容、结构、媒体、关系和模板校验通过。新增的全局标题层级校验在规则模式下报告 130 个待复核标题，107 张表均只执行一次经顶部位置验证的表头加粗。详见 [当前 PDR 功能审计](docs/testing/pdr_current_function_audit_20260729.md)。
+
 ## 企业级细节排版增强
 
 可选的 refinement 子系统现已提供原生域/书签/编号/节/表格/图片清单、可审阅的确定性计划、事务式 OOXML 执行、Word COM/LibreOffice/打开时更新终结器，以及计划感知的完整性门禁。旧调用方未显式启用时保持原行为。
@@ -90,7 +92,7 @@ $env:WORDFORMATTER_AI_BASE_URL='https://服务地址/v1'
 
 ## 核心产物
 
-每次正式运行生成 `source_inventory.json`、`raw_document.json`、`feature_report.json`、`rule_evidence.json`、`decision_request.json`、`decision_response.json`、`resolved_decisions.json`、`tree.json`、`style_catalog.json`、`style_bindings.json`、`render.json`、`render_report.json`、`content_integrity_report.json`、`quality_report.json/html`、`audit_log.json`、`styled.docx` 和 `run_result.json`。
+成功运行会生成 `source_inventory.json`、`raw_document.json`、`feature_report.json`、`rule_evidence.json`、`decision_request.json`、`decision_response.json`、`heading_hierarchy_report.json`、`resolved_decisions.json`、`tree.json`、`style_catalog.json`、`style_bindings.json`、`render.json`、`render_report.json`、`content_integrity_report.json`、`quality_report.json/html`、`audit_log.json`、`styled.docx` 和 `run_result.json`。准备阶段失败也会生成终态 `audit_log.json` 与 `run_result.json`，但不会伪造后续产物或发布 `styled.docx`。
 
 样式在渲染前必须解析为唯一的 `style_id + style_name + style_type + template_hash`。模板缺失、冲突或依赖不完整时严格模式会阻断，不会静默回退到“看起来相近”的样式。
 
@@ -102,6 +104,9 @@ $env:WORDFORMATTER_AI_BASE_URL='https://服务地址/v1'
 - [DOCX 源引用](docs/docx_source_reference.md)
 - [首个企业交付说明](docs/first_enterprise_delivery.md)
 - [测试与验收](docs/testing_and_acceptance.md)
+- [当前 PDR 功能审计](docs/testing/pdr_current_function_audit_20260729.md)
+- [端到端流程状态](docs/project_flow/current_flow.md)
+- [文档状态索引](docs/documentation_status.md)
 - [企业示例](examples/enterprise/README.md)
 
-当前启用能力与限制以 `docs/first_enterprise_delivery.md` 为准；不宣称 PDF 高保真解析、目录/域重写、宏执行、浮动对象重排或 1000 页性能目标已经完成。
+当前启用能力与限制以 `docs/first_enterprise_delivery.md` 和本次 PDR 审计为准；该 PDR 已安全发布，但不把 10 页视觉抽查扩展为全页或跨平台保证，也不宣称 PDF 高保真解析、宏执行或浮动对象重排已经完成。

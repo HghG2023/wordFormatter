@@ -10,6 +10,7 @@ from document_engine.recognition.providers.composite_provider import CompositeDe
 from document_engine.recognition.providers.file_provider import FileDecisionProvider
 from document_engine.recognition.providers.openai_compatible_provider import OpenAICompatibleProvider, normalize_provider_type
 from document_engine.recognition.providers.rule_only import RuleOnlyDecisionProvider
+from document_engine.recognition.heading_hierarchy import review_heading_hierarchy
 from document_engine.utils.errors import DocumentEngineError
 from document_engine.utils.file_utils import timestamped_run_dir
 from document_engine.utils.json_io import from_json_file
@@ -52,6 +53,23 @@ def process_document(
         request = StructureDecisionRequest.from_dict(from_json_file(prepared["decision_request"]), validate=True)
         _append_audit(workspace, {"stage": "provider", "status": "started", "provider_type": getattr(selected, "provider_type", type(selected).__name__)})
         response = selected.decide(request)
+        hierarchy_provider = None if getattr(selected, "provider_type", "") in {"rule-only", "external-file"} else selected
+        response, hierarchy_report = review_heading_hierarchy(
+            request,
+            response,
+            provider=hierarchy_provider,
+        )
+        to_json_file(hierarchy_report, Path(prepared["artifacts"]["heading_hierarchy_report"]))
+        _append_audit(
+            workspace,
+            {
+                "stage": "heading_hierarchy",
+                "status": hierarchy_report["status"],
+                "heading_count": hierarchy_report["heading_count"],
+                "issue_count": hierarchy_report["issue_count"],
+                "ai_review_status": hierarchy_report["ai_review"]["status"],
+            },
+        )
         _append_audit(
             workspace,
             {

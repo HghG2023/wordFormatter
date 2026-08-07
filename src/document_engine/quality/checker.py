@@ -50,8 +50,13 @@ class QualityChecker:
             add("error", str(issue.get("node_id")), None, f"RenderTree validation failed: {issue}", "Inspect render tree builder output.", True)
         fail_on_missing_style = bool(template_profile.validation_rules.get("fail_on_missing_style", False))
         used_style_roles = set(required_semantic_roles(document_tree))
+        bound_style_roles = {
+            str(binding.get("semantic_role", ""))
+            for binding in render_tree.style_bindings.get("bindings", [])
+            if isinstance(binding, dict)
+        }
         for issue in validate_template_profile(template_profile):
-            if issue["style_key"] not in used_style_roles:
+            if issue["style_key"] not in used_style_roles or issue["style_key"] in bound_style_roles:
                 continue
             severity = "error" if fail_on_missing_style else issue["severity"]
             add(severity, None, None, f"Template style missing: {issue['style_key']}", "Add the style mapping to template_profile.json.", fail_on_missing_style)

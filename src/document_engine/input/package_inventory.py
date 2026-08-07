@@ -37,16 +37,21 @@ def inspect_docx_package(path: str | Path) -> Dict[str, Any]:
         raise InputDocxError(f"Input is not an existing DOCX file: {source}")
     try:
         with zipfile.ZipFile(source) as archive:
-            infos = archive.infolist()
-            _validate_zip_limits(infos)
-            names = {info.filename for info in infos}
+            all_infos = archive.infolist()
+            _validate_zip_limits(all_infos)
+            names = {info.filename for info in all_infos}
             required = {"[Content_Types].xml", "word/document.xml", "word/_rels/document.xml.rels"}
             missing = sorted(required - names)
             if missing:
                 raise InputDocxError("DOCX package is missing required parts.", details={"missing": missing})
             parts = []
             media = []
-            for info in infos:
+            # ZIP directory markers are archive metadata, not OPC package
+            # parts.  Word/python-docx may omit them on a lossless resave, so
+            # including them creates false package/media integrity failures.
+            for info in all_infos:
+                if info.is_dir() or info.filename.endswith("/"):
+                    continue
                 payload = archive.read(info.filename)
                 entry = {
                     "part_name": info.filename,
@@ -91,6 +96,10 @@ def visible_text_hash(path: str | Path) -> str:
             tokens.append("\t")
         elif local in {"br", "cr"}:
             tokens.append("\n")
+        elif local == "noBreakHyphen":
+            tokens.append("‑")
+        elif local == "softHyphen":
+            tokens.append("\u00ad")
         elif local in {"p", "tr", "tc"}:
             tokens.append(f"\u241e{local}\u241f")
     return f"sha256:{hashlib.sha256(''.join(tokens).encode('utf-8')).hexdigest()}"

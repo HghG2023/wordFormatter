@@ -1,5 +1,7 @@
 # Phase-2 test report
 
+> Historical 2026-07-28 phase-2 report. Current regression is `168 passed, 1 skipped`; the real PDR run now publishes `styled.docx` with `review_required`, validated top headers, and one header-bold pass per table. See `pdr_current_function_audit_20260729.md`.
+
 ## Automated suite
 
 - Baseline before implementation: `130 passed, 1 skipped`.

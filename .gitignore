@@ -92,3 +92,7 @@ examples/enterprise/example_run/*
 # Project data excluded from source-only GitHub upload
 test/
 copystyletest/
+
+# Reusable template assets are part of the product and must stay synchronized.
+!templates/
+!templates/**

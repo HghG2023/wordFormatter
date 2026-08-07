@@ -41,16 +41,28 @@ def _validate_table_defaults(value: Any) -> None:
     header_rows = value.get("header_rows", "auto")
     if header_rows != "auto" and (not isinstance(header_rows, int) or isinstance(header_rows, bool) or header_rows < 1):
         raise ValueError("micro_typography.table_defaults.header_rows must be 'auto' or a positive integer")
-    if value.get("horizontal_alignment") not in {"left", "center", "right", "justify", "distribute"}:
+    if value.get("header_position", "top") != "top":
+        raise ValueError("micro_typography.table_defaults.header_position currently supports only 'top'")
+    max_header_rows = value.get("max_header_rows", 2)
+    if not isinstance(max_header_rows, int) or isinstance(max_header_rows, bool) or not 1 <= max_header_rows <= 3:
+        raise ValueError("micro_typography.table_defaults.max_header_rows must be 1..3")
+    if value.get("horizontal_alignment") not in {"auto", "preserve", "left", "center", "right", "justify", "distribute"}:
         raise ValueError("Unsupported table_defaults.horizontal_alignment")
-    if value.get("vertical_alignment") not in {"top", "center", "bottom"}:
+    if value.get("vertical_alignment") not in {"preserve", "top", "center", "bottom"}:
         raise ValueError("Unsupported table_defaults.vertical_alignment")
     if value.get("row_break_policy") not in {"allow", "avoid", "auto", "preserve"}:
         raise ValueError("Unsupported table_defaults.row_break_policy")
-    if float(value.get("font_size_pt", 0)) <= 0:
+    font_size = value.get("font_size_pt")
+    if font_size is not None and float(font_size) <= 0:
         raise ValueError("table_defaults.font_size_pt must be positive")
-    if float(value.get("line_spacing", 0)) <= 0:
+    line_spacing = value.get("line_spacing")
+    if line_spacing is not None and float(line_spacing) <= 0:
         raise ValueError("table_defaults.line_spacing must be positive")
     for section in ("fonts", "languages", "indentation_pt", "paragraph_spacing_pt", "cell_margins_twips", "header", "body", "cleanup"):
         if not isinstance(value.get(section), Mapping):
             raise ValueError(f"table_defaults.{section} must be an object")
+    header = value.get("header", {})
+    if not isinstance(header.get("bold_once", True), bool):
+        raise ValueError("table_defaults.header.bold_once must be boolean")
+    if int(header.get("max_cell_characters", 48)) < 1:
+        raise ValueError("table_defaults.header.max_cell_characters must be positive")

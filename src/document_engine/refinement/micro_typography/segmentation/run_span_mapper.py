@@ -35,6 +35,10 @@ def map_runs(paragraph_element: Any) -> tuple[str, list[RunMapEntry]]:
                 chunks.append("\t")
             elif local in {"br", "cr"}:
                 chunks.append("\n")
+            elif local == "noBreakHyphen":
+                chunks.append("‑")
+            elif local == "softHyphen":
+                chunks.append("\u00ad")
         value = "".join(chunks)
         if not value:
             continue
@@ -62,7 +66,10 @@ def _run_risks(run: Any) -> set[str]:
         current = current.getparent()
     for node in run.iter():
         local = etree.QName(node).localname
-        if local in {"drawing", "pict", "object", "fldChar", "instrText", "footnoteReference", "endnoteReference", "tab", "br", "cr"}:
+        if local in {
+            "drawing", "pict", "object", "fldChar", "instrText", "footnoteReference", "endnoteReference",
+            "tab", "br", "cr", "noBreakHyphen", "softHyphen",
+        }:
             result.add(local)
         if local.startswith("oMath"):
             result.add("omml")

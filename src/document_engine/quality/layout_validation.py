@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from docx import Document
+from docx.image.exceptions import UnrecognizedImageError
 from docx.image.image import Image as DocxImage
 from lxml import etree
 
@@ -39,7 +40,7 @@ def validate_layout(path: str | Path, *, min_effective_dpi: int = 150) -> Dict[s
             try:
                 image = DocxImage.from_blob(bytes(part.blob))
                 effective_dpi = min(int(image.px_width) / (width / 914400), int(image.px_height) / (height / 914400))
-            except (ValueError, TypeError, AttributeError, ZeroDivisionError):
+            except (UnrecognizedImageError, ValueError, TypeError, AttributeError, ZeroDivisionError):
                 continue
             if effective_dpi < min_effective_dpi:
                 low_dpi_images += 1
