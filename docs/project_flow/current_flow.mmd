@@ -1,0 +1,47 @@
+flowchart TD
+  S01["S01 入口与配置<br/>Verified"] --> S02["S02 DOCX 检查/快照<br/>Verified"]
+  S02 --> S03["S03 文档对象提取<br/>Implemented"]
+  S03 --> S04["S04 有序 Block Stream<br/>Verified"]
+  S04 --> S05["S05 Block 标准化<br/>Verified"]
+  S05 --> S06["S06 特征提取<br/>Implemented / PDR BLOCKED"]
+  S06 --> S07["S07 Evidence<br/>Verified"]
+  S07 --> S08["S08 Rules<br/>Implemented"]
+  S07 --> S09["S09 AI Provider<br/>Implemented"]
+  S08 --> S10["S10 Resolver<br/>Implemented"]
+  S09 --> S10
+  S10 --> S11["S11 人工复核标记<br/>Implemented"]
+  S10 --> S12["S12 DocumentTree<br/>Verified"]
+  S11 --> S12
+  S12 --> S13["S13 Tree 校验/版本<br/>Verified"]
+
+  S02 --> S14["S14 模板 DOCX 解析<br/>Verified"]
+  S14 --> S15["S15 样式候选<br/>Verified"]
+  S15 --> S16["S16 StyleBinding<br/>Verified"]
+  S13 --> S16
+  S13 --> S17["S17 RenderTree + refinement<br/>Implemented"]
+  S16 --> S17
+  S17 --> S18["S18 事务渲染<br/>Implemented / package risk"]
+  S17 --> S19["S19 图表题注<br/>Implemented"]
+  S17 --> S20["S20 文档级布局/字段<br/>Implemented"]
+  S19 --> S18
+  S20 --> S18
+  S18 --> S21["S21 完整性门禁<br/>Verified"]
+  S20 --> S22["S22 质量检查<br/>Implemented"]
+  S21 --> S22
+  S11 --> S22
+  S22 --> S23["S23 审计报告<br/>Verified"]
+  S23 --> S24["S24 原子发布 styled.docx<br/>Implemented / PDR no output"]
+
+  L1["兼容 process_one()：代码存在，非正式 CLI 主链路"] -.-> S12
+  L2["Agent Skill：契约存在，CLI 未注册"] -.-> S09
+  D1["PDF/OCR 高保真目标"] -.-> S03
+  D2["人工复核写回 UI"] -.-> S11
+
+  classDef blocked fill:#ffe5e5,stroke:#c62828,stroke-width:3px,color:#7f0000;
+  classDef verified fill:#e8f5e9,stroke:#2e7d32,color:#1b5e20;
+  classDef implemented fill:#fff8e1,stroke:#f9a825,color:#5d4037;
+  class S06 blocked;
+  class S01,S02,S04,S05,S07,S12,S13,S14,S15,S16,S21,S23 verified;
+  class S03,S08,S09,S10,S11,S17,S18,S19,S20,S22,S24 implemented;
+  linkStyle 31,32 stroke:#607d8b,stroke-width:2px,stroke-dasharray:8 4;
+  linkStyle 33,34 stroke:#8e24aa,stroke-width:2px,stroke-dasharray:2 3;

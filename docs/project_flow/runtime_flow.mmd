@@ -1,0 +1,23 @@
+flowchart TD
+  subgraph FORMAL["正式真实运行：PDR + 公司模板 + 默认表格/图片增强"]
+    A1["S01-S06 输入、对象、特征"] --> A2["S07-S08 rules-only 首次识别"]
+    A2 --> A3["S10 全文 386 个标题统一校验<br/>130 个异常保守进入复核"]
+    A3 --> A4["S12-S17 Tree、模板绑定与操作图"]
+    A4 --> A5["S18-S20 4227/4227 操作成功<br/>107/107 表格；表头仅加粗一次"]
+    A5 --> A6["S21 包、媒体、关系、文本门禁 passed"]
+    A6 --> A7["S22 0 blocking<br/>287 页中抽查指定 10 页"]
+    A7 --> A8["S23-S24 review_required<br/>原子发布 styled.docx"]
+  end
+
+  subgraph AI["有 AI Provider 时的标题复核分支"]
+    B1["仅选择 130 个异常标题"] --> B2["第二次 Provider 调用：downgrade_only"]
+    B2 --> B3["仅允许保持、降到更深层级或降为正文"]
+    B3 --> A4
+  end
+
+  A2 -. "本次无 AI 凭据，未调用" .-> B1
+
+  classDef review fill:#fff4cc,stroke:#b7791f,stroke-width:2px;
+  classDef passed fill:#e7f7ea,stroke:#2e7d32,stroke-width:2px;
+  class A3,A8 review;
+  class A5,A6,A7 passed;

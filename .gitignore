@@ -2,6 +2,19 @@
 .env
 .env.*
 !.env.example
+.envrc
+.direnv/
+secrets/
+.secrets/
+credentials.json
+credentials.*.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
 
 # Python cache
 __pycache__/
@@ -18,7 +31,12 @@ ENV/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.hypothesis/
+.tox/
+.nox/
 .coverage
+.coverage.*
+coverage.xml
 htmlcov/
 
 # Jupyter
@@ -31,7 +49,21 @@ dist/
 
 # Runtime output
 output/
+examples/output/
+template_repository/
+logs/
+tmp/
+temp/
+.cache/
 *.log
+*.pid
+*.pid.lock
+*.seed
+*.retry
+*.trace
+*.prof
+*.sqlite
+*.sqlite3
 
 # Local/editor files
 .vscode/
@@ -42,9 +74,25 @@ Thumbs.db
 # Office temporary files
 ~$*.doc
 ~$*.docx
+*.docx
+!examples/enterprise/input.docx
+!examples/enterprise/template_package/template.docx
+!examples/enterprise/example_run/styled.docx
+examples/enterprise/example_run/*
+!examples/enterprise/example_run/styled.docx
+!examples/enterprise/example_run/content_integrity_report.json
+!examples/enterprise/example_run/quality_report.json
+!examples/enterprise/example_run/style_bindings.json
 *.tmp
+*.temp
 *.bak
+*.swp
+*.swo
 
 # Project data excluded from source-only GitHub upload
 test/
 copystyletest/
+
+# Reusable template assets are part of the product and must stay synchronized.
+!templates/
+!templates/**

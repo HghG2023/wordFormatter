@@ -1,0 +1,43 @@
+micro_typography:
+  enabled: true
+  mode: apply
+  safety_level: conservative
+  preserve_business_content: true
+  require_exact_change_manifest: true
+  render_validation: auto
+  table_defaults:
+    enabled: true
+    apply_to: all
+    style_name: null
+    header_rows: auto
+    header_position: top
+    max_header_rows: 2
+    repeat_header: true
+    fonts: {}
+    languages: {}
+    font_size_pt: null
+    format_protected_text: false
+    horizontal_alignment: auto
+    vertical_alignment: center
+    indentation_pt: {left: 0, right: 0, first_line: 0}
+    paragraph_spacing_pt: {before: 0, after: 0}
+    line_spacing: 1.0
+    clear_tab_stops: true
+    cell_margins_twips: {top: 60, bottom: 60, left: 80, right: 80}
+    row_break_policy: auto
+    long_row_character_threshold: 320
+    header: {bold: true, bold_once: true, max_cell_characters: 48}
+    body: {}
+    cleanup:
+      enabled: false
+      trim_cell_edges: false
+      collapse_redundant_spaces: false
+      remove_manual_line_breaks: false
+      remove_redundant_tabs: false
+      delete_redundant_empty_paragraphs: false
+  language_profiles: {}
+  location_profiles: {}
+  cleanup:
+    blank_paragraphs: {enabled: false}
+    spaces: {enabled: false}
+    tabs: {enabled: false}

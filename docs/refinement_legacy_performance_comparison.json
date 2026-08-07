@@ -1,0 +1,38 @@
+{
+  "schema_version": "refinement-performance-comparison-v1",
+  "environment": {
+    "platform": "Windows-10-10.0.26200-SP0",
+    "python": "3.11.5",
+    "measurement": "wall-clock duration and tracemalloc Python-managed peak",
+    "baseline_commit": "5361cbd03ee1b9ff014acedb03da22c933de906b"
+  },
+  "legacy_path": {
+    "page_blocks_14": {
+      "baseline_total_ms": 1697.706,
+      "current_total_ms": 1435.643,
+      "change_percent": -15.436,
+      "baseline_peak_python_memory_mib": 7.264,
+      "current_peak_python_memory_mib": 6.737,
+      "memory_change_percent": -7.255
+    },
+    "page_blocks_1000": {
+      "baseline_total_ms": 50570.292,
+      "current_total_ms": 26432.708,
+      "change_percent": -47.731,
+      "baseline_peak_python_memory_mib": 55.837,
+      "current_peak_python_memory_mib": 62.34,
+      "memory_change_percent": 11.645
+    }
+  },
+  "refinement_enabled_path": {
+    "page_blocks": 1000,
+    "visible_chars": 2108831,
+    "total_ms": 54448.899,
+    "peak_python_memory_mib": 126.552,
+    "intent_count": 60,
+    "operation_count": 2251,
+    "failed_operation_count": 0,
+    "content_integrity": "passed"
+  },
+  "interpretation": "The disabled compatibility path is faster than the same-machine baseline. Its 1000-block Python peak is 11.645 percent higher because versioned audit sidecars and reporting remain available. The enabled path includes inventory, planning, transactional OOXML writes, and quality gates and is reported separately rather than presented as a like-for-like legacy regression."
+}

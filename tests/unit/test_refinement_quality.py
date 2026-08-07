@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+import shutil
+import zipfile
+from pathlib import Path
+
+from docx import Document
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Inches
+
+from document_engine.quality.field_validation import validate_fields
+from document_engine.quality.layout_validation import validate_layout
+from document_engine.quality.refinement_integrity import canonical_package_fingerprint, compare_refinement_integrity
+from document_engine.quality.visual_regression import compare_pdf
+from document_engine.input.package_inventory import inspect_docx_package
+from document_engine.refinement.contracts import RefinementPlan
+from document_engine.renderer.operation_executor import execute_operation
+from document_engine.renderer.source_locator import SourceLocator
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SAMPLE_IMAGE = ROOT / "examples" / "enterprise" / "sample.png"
+
+
+def _operation(name: str, source_ref, *, value, span):
+    return {
+        "operation": name,
+        "handler": name,
+        "operation_id": "field",
+        "source_id": source_ref.source_id,
+        "source_refs": [source_ref],
+        "value": value,
+        "text_span": span,
+        "critical": True,
+        "expected_effects": {"field_delta": {"REF": 1}},
+        "idempotency_key": "field",
+        "origin_intent_id": "field",
+    }
+
+
+def test_field_validation_reports_broken_target_and_freshness(tmp_path: Path) -> None:
+    path = tmp_path / "fields.docx"
+    document = Document()
+    document.add_paragraph("See 1")
+    document.save(path)
+    locator = SourceLocator(path)
+    reference = next(iter(locator.blocks.values())).source_ref
+    result = execute_operation(
+        _operation(
+            "field.create_ref",
+            reference,
+            value={"instruction": "REF missing_bookmark \\h", "cached_result": "1"},
+            span={"start": 4, "end": 5},
+        ),
+        locator,
+    )
+    assert result.status == "success"
+    locator.document.save(path)
+
+    report = validate_fields(
+        path,
+        RefinementPlan(source_sha256="sha256:source"),
+        {"freshness": "stale_requires_open", "require_fresh_results": True},
+    )
+    codes = {item["code"] for item in report["issues"]}
+    assert report["status"] == "failed"
+    assert {"broken_reference_target", "fresh_field_results_required"} <= codes
+    assert report["field_counts"] == {"REF": 1}
+
+
+def test_field_validation_downgrades_unchanged_source_issue_to_review(tmp_path: Path) -> None:
+    source = tmp_path / "source-fields.docx"
+    output = tmp_path / "output-fields.docx"
+    document = Document()
+    document.add_paragraph("See 1")
+    document.save(source)
+    locator = SourceLocator(source)
+    reference = next(iter(locator.blocks.values())).source_ref
+    result = execute_operation(
+        _operation(
+            "field.create_ref",
+            reference,
+            value={"instruction": "REF missing_bookmark \\h", "cached_result": "1"},
+            span={"start": 4, "end": 5},
+        ),
+        locator,
+    )
+    assert result.status == "success"
+    locator.document.save(source)
+    shutil.copy2(source, output)
+
+    report = validate_fields(
+        output,
+        RefinementPlan(source_sha256="sha256:source"),
+        {"freshness": "skipped", "require_fresh_results": False},
+        baseline_docx=source,
+    )
+
+    assert report["status"] == "review_required"
+    assert report["issues"][0]["code"] == "broken_reference_target"
+    assert report["issues"][0]["preexisting"] is True
+    assert report["issues"][0]["blocking"] is False
+
+
+def test_field_validation_reports_unclosed_field(tmp_path: Path) -> None:
+    path = tmp_path / "broken.docx"
+    document = Document()
+    paragraph = document.add_paragraph()
+    run = paragraph.add_run()
+    begin = OxmlElement("w:fldChar")
+    begin.set(qn("w:fldCharType"), "begin")
+    instruction = OxmlElement("w:instrText")
+    instruction.text = " PAGE "
+    run._r.extend([begin, instruction])
+    document.save(path)
+
+    report = validate_fields(path, RefinementPlan(), {"freshness": "skipped", "require_fresh_results": False})
+    assert any(item["code"] == "broken_complex_field" for item in report["issues"])
+
+
+def test_layout_and_visual_reports_cover_review_and_block_paths(tmp_path: Path) -> None:
+    path = tmp_path / "layout.docx"
+    document = Document()
+    table = document.add_table(rows=26, cols=1)
+    for index, row in enumerate(table.rows):
+        row.cells[0].text = str(index)
+    document.add_paragraph().add_run().add_picture(str(SAMPLE_IMAGE), width=Inches(8.0))
+    document.save(path)
+
+    layout = validate_layout(path)
+    assert layout["status"] == "failed"
+    assert {"long_table_header_not_repeated", "image_exceeds_safe_page_width"} <= {item["code"] for item in layout["issues"]}
+
+    missing = compare_pdf(tmp_path / "missing.pdf")
+    assert missing["status"] == "skipped"
+    baseline = tmp_path / "baseline.pdf"
+    actual = tmp_path / "actual.pdf"
+    baseline.write_bytes(b"%PDF-1.4\n/Type /Page\n")
+    actual.write_bytes(b"%PDF-1.4\n/Type /Page\n/Type /Page\n")
+    visual = compare_pdf(actual, baseline)
+    assert visual["status"] == "review_required"
+    assert visual["issues"][0]["code"] == "pdf_page_count_changed"
+
+
+def test_plan_aware_integrity_detects_unplanned_business_change(tmp_path: Path) -> None:
+    source = tmp_path / "source.docx"
+    output = tmp_path / "output.docx"
+    document = Document()
+    document.add_paragraph("Business fact")
+    document.save(source)
+    shutil.copy2(source, output)
+    assert canonical_package_fingerprint(source) == canonical_package_fingerprint(output)
+
+    changed = Document(output)
+    changed.paragraphs[0].text = "Changed fact"
+    changed.save(output)
+    report = compare_refinement_integrity(source, output, RefinementPlan(source_sha256="sha256:source"))
+    assert report["status"] == "failed"
+    assert "semantic_business_text_changed_outside_plan" in {item["code"] for item in report["issues"]}
+
+
+def test_package_inventory_ignores_zip_directory_markers(tmp_path: Path) -> None:
+    source = tmp_path / "with-directories.docx"
+    resaved = tmp_path / "resaved.docx"
+    document = Document()
+    document.add_paragraph("Directory markers are not OPC parts")
+    document.save(source)
+    with zipfile.ZipFile(source, "a") as archive:
+        archive.writestr("word/media/", b"")
+        archive.writestr("customXml/", b"")
+
+    before = inspect_docx_package(source)
+    assert all(not item["part_name"].endswith("/") for item in before["parts"])
+    assert all(not item["part_name"].endswith("/") for item in before["media"])
+    assert before["package_part_count"] == len(before["parts"])
+
+    Document(source).save(resaved)
+    after = inspect_docx_package(resaved)
+    assert {item["part_name"] for item in before["parts"]} == {item["part_name"] for item in after["parts"]}
+    assert {item["part_name"] for item in before["media"]} == {item["part_name"] for item in after["media"]}
+
+
+def test_paragraph_tab_stops_are_not_counted_as_business_text(tmp_path: Path) -> None:
+    source = tmp_path / "tab-stop-source.docx"
+    output = tmp_path / "tab-stop-output.docx"
+    document = Document()
+    paragraph = document.add_paragraph("Business text")
+    paragraph.paragraph_format.tab_stops.add_tab_stop(Inches(1.0))
+    document.save(source)
+
+    changed = Document(source)
+    p_pr = changed.paragraphs[0]._p.get_or_add_pPr()
+    for child in list(p_pr):
+        if child.tag == qn("w:tabs"):
+            p_pr.remove(child)
+    changed.save(output)
+
+    report = compare_refinement_integrity(source, output, RefinementPlan(source_sha256="sha256:source"))
+    assert report["status"] == "passed"
+    assert report["literal_text_hash"]["before"] == report["literal_text_hash"]["after"]
