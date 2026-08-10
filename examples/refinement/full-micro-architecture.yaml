@@ -1,0 +1,200 @@
+# Complete template-first refinement architecture. Values omitted here retain
+# the validated engine defaults in RefinementConfig.
+refinement:
+  enabled: true
+  mode: apply
+  strict: true
+  fail_on_unplanned_change: true
+
+  heading_numbering:
+    enabled: true
+    remove_manual_numbering: safe_only
+    fallback:
+      enabled: true
+      template_first: true
+      levels:
+        '1': {start: 1, number_format: decimal, level_text: '%1', suffix: tab, left_twips: 720, hanging_twips: 360, tab_twips: 720}
+        '2': {start: 1, number_format: decimal, level_text: '%1.%2', suffix: tab, left_twips: 1080, hanging_twips: 360, tab_twips: 1080, restart_after_level: 1}
+        '3': {start: 1, number_format: decimal, level_text: '%1.%2.%3', suffix: tab, left_twips: 1440, hanging_twips: 360, tab_twips: 1440, restart_after_level: 2}
+
+  caption:
+    enabled: true
+    upgrade_manual: true
+    rewrite_label: false
+    style_source: template_or_fallback
+    profiles:
+      figure: {label: 图, sequence: Figure, mode: chapter, separator: '-', chapter_level: 1, number_format: ARABIC, style_role: caption.figure, position: below}
+      table: {label: 表, sequence: Table, mode: chapter, separator: '-', chapter_level: 1, number_format: ARABIC, style_role: caption.table, position: above}
+      formula: {label: 式, sequence: Equation, mode: chapter, separator: '-', chapter_level: 1, number_format: ARABIC, style_role: caption.formula, position: right}
+
+  cross_reference:
+    enabled: true
+    replace_manual_number: true
+    hyperlink: true
+    enable_pageref: true
+    unresolved_action: review
+
+  toc:
+    enabled: true
+    levels: [1, 3]
+    show_page_numbers: true
+    hyperlinks: true
+    heading_style_role: toc.heading
+    level_style_roles:
+      '1': toc.level_1
+      '2': toc.level_2
+      '3': toc.level_3
+      '4': toc.level_4
+      '5': toc.level_5
+      '6': toc.level_6
+      '7': toc.level_7
+      '8': toc.level_8
+      '9': toc.level_9
+
+  # Exact template styles win. These are created only when the corresponding
+  # semantic style is absent from the template package.
+  style_fallbacks:
+    enabled: true
+    template_first: true
+    styles:
+      toc.heading:
+        font: {size_pt: 16, bold: true}
+        paragraph: {alignment: center, space_after_pt: 12}
+      toc.level_1:
+        font: {size_pt: 11, bold: true}
+        paragraph: {left_indent_pt: 0, tab_stop_pt: 414, tab_leader: dot}
+      toc.level_2:
+        font: {size_pt: 10.5, bold: false}
+        paragraph: {left_indent_pt: 18, tab_stop_pt: 414, tab_leader: dot}
+      toc.level_3:
+        font: {size_pt: 10.5, bold: false}
+        paragraph: {left_indent_pt: 36, tab_stop_pt: 414, tab_leader: dot}
+      caption.figure:
+        font: {size_pt: 10.5}
+        paragraph: {alignment: center, keep_with_next: true}
+      caption.table:
+        font: {size_pt: 10.5}
+        paragraph: {alignment: center, keep_with_next: true}
+      paragraph.code:
+        font: {fonts: {ascii: Consolas, hAnsi: Consolas, eastAsia: 等线}, size_pt: 9}
+        paragraph: {keep_together: true}
+
+  table:
+    enabled: true
+    preset: company_grid
+    width_policy: preserve
+    repeat_header: true
+    row_break_policy: auto
+    presets:
+      company_grid:
+        border_preset: grid
+        horizontal_alignment: auto
+        vertical_alignment: center
+        font_size_pt: 10.5
+        cell_margins_twips: {top: 60, bottom: 60, left: 80, right: 80}
+        header: {bold: true, bold_once: true, max_cell_characters: 48}
+      academic_three_line:
+        border_preset: three_line
+        horizontal_alignment: center
+        vertical_alignment: center
+        font_size_pt: 10.5
+        header: {bold: true, bold_once: true, max_cell_characters: 48}
+
+  image:
+    enabled: true
+    preset: company
+    max_width_inches: 6.0
+    min_effective_dpi: 150
+    low_dpi_action: review
+    presets:
+      company: {alignment: center, space_before_pt: 6, space_after_pt: 6, keep_with_next: true}
+      academic: {alignment: center, space_before_pt: 6, space_after_pt: 3, keep_with_next: true}
+
+  section:
+    enabled: true
+    front_matter_roman_pages: true
+    body_start_anchor: auto
+    body_page_start: 1
+    body_section_break: next_page
+    page_setup:
+      enabled: true
+      apply_to: all
+      paper: A4
+      orientation: portrait
+      width_twips: 11906
+      height_twips: 16838
+      margin_top_twips: 1440
+      margin_bottom_twips: 1440
+      margin_left_twips: 1800
+      margin_right_twips: 1800
+      header_distance_twips: 720
+      footer_distance_twips: 720
+      gutter_twips: 0
+      columns: 1
+    # Document-specific explicit boundaries can be added after dry-run review:
+    # breaks:
+    #   - {anchor: src_000012, position: before, type: next_page, page_number: {format: decimal, start: 1}}
+    breaks: []
+
+  front_matter:
+    enabled: true
+    metadata: {}
+    # Reusable DOCX pages are imported as audited components. Replace the path
+    # and choose document_start, before, or after. before/after require anchor.
+    # components:
+    #   - {source_docx: components/cover.docx, position: document_start, required_style_roles: [document_title, paragraph.normal]}
+    #   - {source_docx: components/revision.docx, position: before, anchor: src_000002}
+    components: []
+
+  header_footer:
+    enabled: true
+    different_first_page: true
+    different_odd_even: true
+    link_to_previous: preserve
+    replace_content: false
+    patterns:
+      header: {default: 项目报告, even: 项目报告}
+      footer: {default: '第 {PAGE} 页 / 共 {NUMPAGES} 页', first: '第 {PAGE} 页'}
+    section_overrides: []
+
+  list_formatting:
+    enabled: true
+    template_first: true
+    fallback: {start: 1, number_format: bullet, level_text: '•', suffix: tab, left_twips: 720, hanging_twips: 360, tab_twips: 720}
+  appendix:
+    enabled: true
+    style_role: appendix.heading
+    template_first: true
+    fallback_numbering: {number_format: upperLetter, level_text: '附录 %1', suffix: space}
+  bibliography: {enabled: true, style: preserve, style_role: bibliography.entry, hanging_indent_inches: 0.25}
+  paragraph_types: {enabled: true}
+  footnote_endnote: {enabled: true}
+  formula: {enabled: true, style_source: template_or_fallback, style_role: formula.normal, alignment: center, keep_together: true}
+
+  technical_content:
+    enabled: true
+    code: {enabled: true, style_role: paragraph.code, preserve_whitespace: true}
+    units: {enabled: true, normalize_text: false, font: {}}
+    symbols: {enabled: true, normalize_text: false, fonts: {ascii: Cambria Math, hAnsi: Cambria Math}}
+    formula: {preserve_omml: true}
+
+  # Character formatting is opt-in and span-scoped. Text normalization remains
+  # disabled unless an explicit language profile permits it.
+  micro_typography:
+    enabled: true
+    safety_level: conservative
+    preserve_business_content: true
+    require_exact_change_manifest: true
+    cleanup:
+      spaces: {enabled: false}
+      tabs: {enabled: false}
+      blank_paragraphs: {enabled: false}
+
+  field_update: {backend: update_on_open, fallback: none, require_fresh_results: false, timeout_seconds: 120, export_pdf: false}
+  quality:
+    fail_on_broken_reference: true
+    fail_on_duplicate_bookmark: true
+    fail_on_field_error_text: true
+    fail_on_package_damage: true
+    render_pdf: false
+    visual_regression: false

@@ -26,6 +26,7 @@ def compare_refinement_integrity(source_docx: str | Path, output_docx: str | Pat
     before_inventory = build_native_word_inventory(source_docx)
     after_inventory = build_native_word_inventory(output_docx)
     expected = aggregate_expected_effects(plan.intents)
+    enforce_unplanned = bool(plan.fail_on_unplanned_change)
     issues: list[Dict[str, Any]] = []
     # Engine-owned infrastructure is outside business block identity on both
     # sides, including when the source is a previous refinement output.
@@ -37,7 +38,7 @@ def compare_refinement_integrity(source_docx: str | Path, output_docx: str | Pat
             "code": "business_block_structure_changed",
             "before_kinds": [item[0] for item in expected_blocks],
             "after_kinds": [item[0] for item in after_blocks],
-            "blocking": True,
+            "blocking": enforce_unplanned,
         })
     expected_texts = [item[1] for item in expected_blocks]
     actual_texts = [item[1] for item in after_blocks]
@@ -49,23 +50,39 @@ def compare_refinement_integrity(source_docx: str | Path, output_docx: str | Pat
             "mismatch_block_indexes": sorted(set(mismatches))[:50],
             "before_hash": _hash(expected_texts),
             "after_hash": _hash(actual_texts),
-            "blocking": True,
+            "blocking": enforce_unplanned,
         })
     before_tables = _expected_table_hashes(source_docx, plan)
     after_tables = _table_hashes(output_docx)
     if before_tables != after_tables:
-        issues.append({"code": "table_business_text_changed", "before_hash": _hash(before_tables), "after_hash": _hash(after_tables), "blocking": True})
+        issues.append({"code": "table_business_text_changed", "before_hash": _hash(before_tables), "after_hash": _hash(after_tables), "blocking": enforce_unplanned})
     before_media = {item["part_name"]: item["sha256"] for item in before_package.get("media", [])}
     after_media = {item["part_name"]: item["sha256"] for item in after_package.get("media", [])}
     if expected.media_invariant and before_media != after_media:
-        issues.append({"code": "media_invariant_violated", "blocking": True})
-    count_report = _count_budget(before_inventory, after_inventory, before_package, after_package, expected)
+        issues.append({"code": "media_invariant_violated", "blocking": enforce_unplanned})
+    before_relationships = _relationship_targets(source_docx)
+    after_relationships = _relationship_targets(output_docx)
+    relationship_differences = _relationship_differences(source_docx, output_docx)
+    unapproved_relationship_differences = [
+        item for item in relationship_differences
+        if not _relationship_change_allowed(item, expected.relationship_changes)
+    ]
+    if expected.relationship_invariant and unapproved_relationship_differences:
+        issues.append({
+            "code": "relationship_target_invariant_violated",
+            "changed_parts": sorted({item["part_name"] for item in unapproved_relationship_differences}),
+            "unapproved_change_count": len(unapproved_relationship_differences),
+            "blocking": enforce_unplanned,
+        })
+    count_report = _count_budget(before_inventory, after_inventory, before_package, after_package, expected, blocking=enforce_unplanned)
     issues.extend(count_report["issues"])
     package_report = validate_docx_package(output_docx)
-    issues.extend(package_report["issues"])
+    fail_on_package_damage = bool(plan.quality_policy.get("fail_on_package_damage", True))
+    for issue in package_report["issues"]:
+        issues.append({**issue, "blocking": bool(issue.get("blocking", True) and fail_on_package_damage)})
     return {
         "schema_version": "structural-integrity-report-v1",
-        "status": "failed" if any(item.get("blocking", True) for item in issues) else "passed",
+        "status": "failed" if any(item.get("blocking", True) for item in issues) else ("review_required" if issues else "passed"),
         "source_sha256": plan.source_sha256,
         "tree_hash": plan.tree_hash,
         "template_hash": plan.template_hash,
@@ -81,6 +98,12 @@ def compare_refinement_integrity(source_docx: str | Path, output_docx: str | Pat
         "expected_effects": expected.to_dict(),
         "actual_effects": count_report["actual_effects"],
         "media": {"source_preserved": before_media == after_media, "before": before_media, "after": after_media},
+        "relationships": {
+            "targets_invariant": before_relationships == after_relationships,
+            "unapproved_change_count": len(unapproved_relationship_differences),
+            "before_hash": _hash(before_relationships),
+            "after_hash": _hash(after_relationships),
+        },
         "package_validation": package_report,
         "issues": issues,
     }
@@ -120,13 +143,34 @@ def _body_blocks(path: str | Path, *, exclude_generated: bool = False) -> list[t
     output: list[tuple[str, str, str]] = []
     if body is None:
         return output
+    component_start_ids = {
+        str(_attr(child, "id") or "")
+        for child in body
+        if etree.QName(child).localname == "bookmarkStart"
+        and str(_attr(child, "name") or "").startswith("wf_component_")
+    }
+    component_end_ids = {
+        str(_attr(child, "id") or "")
+        for child in body if etree.QName(child).localname == "bookmarkEnd"
+    }
+    valid_component_ids = component_start_ids & component_end_ids
+    component_bookmark_ids: set[str] = set()
     for child in body:
         local = etree.QName(child).localname
+        child_id = str(_attr(child, "id") or "")
+        if exclude_generated and local == "bookmarkStart" and child_id in valid_component_ids:
+            component_bookmark_ids.add(child_id)
+            continue
+        if exclude_generated and local == "bookmarkEnd" and child_id in component_bookmark_ids:
+            component_bookmark_ids.discard(child_id)
+            continue
         if local not in {"p", "tbl"}:
             continue
         # Exclude only infrastructure created by this engine.  A user-owned
         # native TOC is business structure and must remain in the comparison.
         if exclude_generated and local == "p" and _attr(child, "rsidR") in {"F0F0F0F0", "F0F0F0F1", "F0F0F0F2"}:
+            continue
+        if exclude_generated and component_bookmark_ids:
             continue
         logical = _logical_text(child)
         visible = _plain_visible(child)
@@ -153,8 +197,16 @@ def _expected_blocks(blocks: list[tuple[str, str, str]], plan: RefinementPlan) -
         for intent in sorted(intents, key=lambda item: item.text_span.start, reverse=True):
             span = intent.text_span
             if intent.action.startswith("field.create_"):
-                field_type = str(intent.value.get("instruction", "FIELD")).split(" ", 1)[0].upper()
-                replacement = f"⟦FIELD:{field_type}⟧"
+                components = intent.value.get("components", []) if isinstance(intent.value, dict) else []
+                if components:
+                    replacement = "".join(
+                        f"⟦FIELD:{str(component['instruction']).split(' ', 1)[0].upper()}⟧"
+                        if component.get("instruction") else str(component.get("text", ""))
+                        for component in components
+                    )
+                else:
+                    field_type = str(intent.value.get("instruction", "FIELD")).split(" ", 1)[0].upper()
+                    replacement = f"⟦FIELD:{field_type}⟧"
             elif intent.action in {"text.replace_span", "cleanup.replace_text_span_exact", "replace_text_span_exact"}:
                 replacement = str(intent.value.get("text", ""))
             else:
@@ -238,7 +290,7 @@ def _is_run_content(node: Any, boundary: Any) -> bool:
 def _table_hashes(path: str | Path) -> list[str]:
     from docx import Document
 
-    data, _ = _table_data(Document(str(path)))
+    data, _ = _table_data(Document(str(path)), exclude_generated=True)
     return [_hash(table) for table in data]
 
 
@@ -246,7 +298,7 @@ def _expected_table_hashes(path: str | Path, plan: RefinementPlan) -> list[str]:
     from docx import Document
 
     document = Document(str(path))
-    data, addresses = _table_data(document)
+    data, addresses = _table_data(document, exclude_generated=True)
     for intent in sorted(
         (item for item in plan.intents if item.action in {"cleanup.replace_text_span_exact", "replace_text_span_exact"}),
         key=lambda item: item.text_span.start if item.text_span else -1,
@@ -275,13 +327,18 @@ def _expected_table_hashes(path: str | Path, plan: RefinementPlan) -> list[str]:
     return [_hash(table) for table in data]
 
 
-def _table_data(document: Any) -> tuple[list[list[list[str]]], dict[tuple[str, int, int, int], tuple[int, int, int]]]:
+def _table_data(
+    document: Any, *, exclude_generated: bool = False,
+) -> tuple[list[list[list[str]]], dict[tuple[str, int, int, int], tuple[int, int, int]]]:
     from document_engine.input.docx_block_stream import iter_docx_blocks
 
     data: list[list[list[str]]] = []
     addresses: dict[tuple[str, int, int, int], tuple[int, int, int]] = {}
+    generated_elements = _component_generated_elements(document) if exclude_generated else set()
     for block in iter_docx_blocks(document):
         if block.table is None:
+            continue
+        if block.table._tbl in generated_elements:
             continue
         table_index = len(data)
         cells: list[list[str]] = []
@@ -298,7 +355,38 @@ def _table_data(document: Any) -> tuple[list[list[list[str]]], dict[tuple[str, i
     return data, addresses
 
 
-def _count_budget(before_inventory, after_inventory, before_package, after_package, expected) -> Dict[str, Any]:
+def _component_generated_elements(document: Any) -> set[Any]:
+    """Return body blocks enclosed by engine-owned component bookmarks."""
+
+    output: set[Any] = set()
+    body = document._element.body
+    component_start_ids = {
+        str(child.get(f"{W}id", ""))
+        for child in body
+        if etree.QName(child).localname == "bookmarkStart"
+        and str(child.get(f"{W}name", "")).startswith("wf_component_")
+    }
+    component_end_ids = {
+        str(child.get(f"{W}id", ""))
+        for child in body if etree.QName(child).localname == "bookmarkEnd"
+    }
+    valid_ids = component_start_ids & component_end_ids
+    active_ids: set[str] = set()
+    for child in body:
+        local = etree.QName(child).localname
+        child_id = str(child.get(f"{W}id", ""))
+        if local == "bookmarkStart" and child_id in valid_ids:
+            active_ids.add(child_id)
+            continue
+        if local == "bookmarkEnd" and child_id in active_ids:
+            active_ids.discard(child_id)
+            continue
+        if active_ids and local in {"p", "tbl"}:
+            output.add(child)
+    return output
+
+
+def _count_budget(before_inventory, after_inventory, before_package, after_package, expected, *, blocking: bool = True) -> Dict[str, Any]:
     before_fields = _field_counts(before_inventory)
     after_fields = _field_counts(after_inventory)
     actual_fields = {key: after_fields.get(key, 0) - before_fields.get(key, 0) for key in sorted(set(before_fields) | set(after_fields)) if after_fields.get(key, 0) != before_fields.get(key, 0)}
@@ -314,11 +402,73 @@ def _count_budget(before_inventory, after_inventory, before_package, after_packa
     issues = []
     for key in ("bookmark_delta", "paragraph_delta", "table_delta", "section_delta", "relationship_delta"):
         if abs(actual[key]) > abs(int(expected_dict.get(key, 0))):
-            issues.append({"code": "unplanned_structural_delta", "effect": key, "expected_budget": expected_dict.get(key, 0), "actual": actual[key], "blocking": True})
+            issues.append({"code": "unplanned_structural_delta", "effect": key, "expected_budget": expected_dict.get(key, 0), "actual": actual[key], "blocking": blocking})
     for field_type, delta in actual_fields.items():
         if abs(delta) > abs(int(expected.field_delta.get(field_type, 0))):
-            issues.append({"code": "unplanned_field_delta", "field_type": field_type, "expected_budget": expected.field_delta.get(field_type, 0), "actual": delta, "blocking": True})
+            issues.append({"code": "unplanned_field_delta", "field_type": field_type, "expected_budget": expected.field_delta.get(field_type, 0), "actual": delta, "blocking": blocking})
     return {"actual_effects": actual, "issues": issues}
+
+
+def _relationship_targets(path: str | Path) -> dict[str, str]:
+    """Hash complete relationship tuples, including same-count target changes."""
+
+    with zipfile.ZipFile(path) as archive:
+        result: dict[str, str] = {}
+        for name in sorted(item for item in archive.namelist() if item.endswith(".rels")):
+            root = etree.fromstring(archive.read(name))
+            values = sorted(
+                (
+                    str(node.get("Id", "")), str(node.get("Type", "")),
+                    str(node.get("Target", "")), str(node.get("TargetMode", "")),
+                )
+                for node in root
+            )
+            result[name] = _hash(values)
+        return result
+
+
+def _relationship_entries(path: str | Path) -> dict[str, set[tuple[str, str, str, str]]]:
+    with zipfile.ZipFile(path) as archive:
+        return {
+            name: {
+                (
+                    str(node.get("Id", "")), str(node.get("Type", "")),
+                    str(node.get("Target", "")), str(node.get("TargetMode", "")),
+                )
+                for node in etree.fromstring(archive.read(name))
+            }
+            for name in archive.namelist()
+            if name.endswith(".rels")
+        }
+
+
+def _relationship_differences(source: str | Path, target: str | Path) -> list[Dict[str, Any]]:
+    before = _relationship_entries(source)
+    after = _relationship_entries(target)
+    differences: list[Dict[str, Any]] = []
+    for part_name in sorted(set(before) | set(after)):
+        for value in sorted(before.get(part_name, set()) - after.get(part_name, set())):
+            differences.append({"part_name": part_name, "change": "removed", "id": value[0], "type": value[1], "target": value[2], "target_mode": value[3]})
+        for value in sorted(after.get(part_name, set()) - before.get(part_name, set())):
+            differences.append({"part_name": part_name, "change": "added", "id": value[0], "type": value[1], "target": value[2], "target_mode": value[3]})
+    return differences
+
+
+def _relationship_change_allowed(change: Dict[str, Any], allowed: list[str]) -> bool:
+    permitted = set(allowed)
+    part_name = str(change.get("part_name", ""))
+    relationship_type = str(change.get("type", "")).rsplit("/", 1)[-1]
+    if "header_footer" in permitted and (
+        relationship_type in {"header", "footer"}
+        or bool(re.fullmatch(r"word/_rels/(?:header|footer)\d*\.xml\.rels", part_name))
+    ):
+        return True
+    return bool(
+        "component_import" in permitted
+        and change.get("change") == "added"
+        and part_name == "word/_rels/document.xml.rels"
+        and relationship_type in {"image", "hyperlink"}
+    )
 
 
 def _field_counts(inventory) -> dict[str, int]:

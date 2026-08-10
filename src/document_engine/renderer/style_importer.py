@@ -68,6 +68,7 @@ def import_template_style_dependencies(
         str(item.get("style_id", "")).strip()
         for item in style_bindings.get("bindings", [])
         if str(item.get("style_id", "")).strip()
+        and item.get("binding_source") != "configured_fallback"
     }
     furniture_style_ids = _template_header_footer_style_ids(template_path)
     roots = requested | set(template_defaults.values()) | furniture_style_ids

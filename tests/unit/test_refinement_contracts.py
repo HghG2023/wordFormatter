@@ -11,6 +11,7 @@ from document_engine.refinement.dependency_graph import DependencyGraphError, to
 from document_engine.refinement.object_identity import deterministic_bookmark_name
 from document_engine.refinement.plan_compiler import RefinementPlanCompiler
 from document_engine.refinement.policy import automatic_writes_allowed, on_failure_for
+from document_engine.renderer.docx_inplace_compiler import _validate_effect_budget
 from document_engine.render_tree.schema import RenderNode, RenderTree
 from document_engine.utils.errors import DocumentEngineError
 
@@ -89,14 +90,17 @@ def test_refinement_config_strict_schema_and_precedence(tmp_path: Path) -> None:
     assert not RefinementConfig().plugin_enabled("does_not_exist")
 
 
-def test_default_refinement_scope_is_template_first_table_and_image_only() -> None:
+def test_default_refinement_scope_adds_conservative_micro_layer_after_opt_in() -> None:
     config = RefinementConfig()
     enabled = {name for name in config.plugin_sections() if config.plugin_enabled(name)}
-    assert enabled == {"table", "image"}
+    assert enabled == {"table", "image", "micro_typography"}
     assert config.table["width_policy"] == "preserve"
     assert config.table["row_break_policy"] == "auto"
     assert config.image["preserve_aspect_ratio"] is True
     assert config.image["floating_policy"] == "preserve"
+    assert config.micro_typography["safety_level"] == "conservative"
+    assert config.micro_typography["cleanup"]["spaces"]["enabled"] is False
+    assert config.micro_typography["cleanup"]["blank_paragraphs"]["enabled"] is False
     assert config.field_update["backend"] == "none"
     assert config.field_update["fallback"] == "none"
     assert config.field_update["require_fresh_results"] is False
@@ -110,7 +114,10 @@ def test_default_refinement_scope_is_template_first_table_and_image_only() -> No
         ({"field_update": {"fallback": "unknown"}}, "fallback"),
         ({"field_update": {"timeout_seconds": 0}}, "timeout"),
         ({"toc": {"levels": [4, 2]}}, "levels"),
+        ({"section": {"wide_table_landscape": "yes"}}, "wide_table_landscape"),
+        ({"quality": {"fail_on_package_damage": "yes"}}, "fail_on_package_damage"),
         ({"table": []}, "table"),
+        ({"table": {"boder_preset": "grid"}}, "boder_preset"),
     ],
 )
 def test_refinement_config_rejects_invalid_nested_values(payload, message) -> None:
@@ -123,6 +130,11 @@ def test_refinement_config_rejects_non_mapping_profile(tmp_path: Path) -> None:
     profile.write_text("- invalid\n", encoding="utf-8")
     with pytest.raises(ValueError, match="object"):
         RefinementConfig.load(profile)
+
+
+def test_legacy_row_break_flag_is_normalized_before_default_merge() -> None:
+    assert RefinementConfig.from_dict({"table": {"allow_row_break": False}}).table["row_break_policy"] == "avoid"
+    assert RefinementConfig.from_dict({"table": {"allow_row_break": True}}).table["row_break_policy"] == "allow"
 
 
 def test_conflicts_cover_idempotency_composable_and_object_actions() -> None:
@@ -170,6 +182,23 @@ def test_expected_effect_aggregation_merges_all_change_classes() -> None:
     assert aggregate.bookmark_delta == 1 and aggregate.section_delta == 2
     assert aggregate.visible_field_result_change_allowed and aggregate.literal_business_text_change_allowed
     assert not aggregate.media_invariant and not aggregate.relationship_invariant
+
+
+def test_exact_effect_enforcement_rejects_silent_under_application() -> None:
+    result = {
+        "expected_effects": {"field_delta": {"SEQ": 1}, "enforcement": "exact"},
+        "actual_effects": {"field_delta": {}},
+        "actual_value": {"status": "written"},
+    }
+    validation = _validate_effect_budget(result)
+    assert validation["status"] == "failed"
+    assert validation["issues"] == [{
+        "code": "required_field_effect_missing", "field_type": "SEQ",
+        "expected": 1, "actual": 0,
+    }]
+
+    result["actual_value"] = {"status": "reused"}
+    assert _validate_effect_budget(result)["status"] == "passed"
 
 
 def test_risk_policy_is_conservative_only_when_required() -> None:

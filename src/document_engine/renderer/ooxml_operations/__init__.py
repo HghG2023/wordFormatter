@@ -13,13 +13,16 @@ from .paragraph_ops import ParagraphOperationHandler
 from .section_ops import SectionOperationHandler
 from .table_ops import TableOperationHandler, TableProfileOperationHandler
 from .cleanup_ops import ReviewMarkerOperationHandler, SafeEmptyParagraphOperationHandler
+from .component_ops import ComponentImportOperationHandler
 from .run_span_ops import CharacterProfileOperationHandler, ExactTextSpanOperationHandler
 
 
 def register_refinement_handlers(registry: OperationRegistry) -> None:
     field = FieldOperationHandler()
     registry.register("field.create_seq", field)
+    registry.register("field.create_caption_number", field)
     registry.register("field.create_ref", field)
+    registry.register("field.create_pageref", field)
     registry.register("text.replace_span", TextSpanOperationHandler())
     registry.register("bookmark.add", BookmarkOperationHandler())
     registry.register("toc.insert", TocOperationHandler())
@@ -28,6 +31,8 @@ def register_refinement_handlers(registry: OperationRegistry) -> None:
     registry.register("numbering.apply_list", numbering)
     registry.register("section.wrap_landscape", SectionOperationHandler())
     registry.register("section.configure_page_numbering", SectionOperationHandler())
+    registry.register("section.apply_page_setup", SectionOperationHandler())
+    registry.register("section.insert_break", SectionOperationHandler())
     registry.register("table.format", TableOperationHandler())
     registry.register("micro.apply_table_profile", TableProfileOperationHandler())
     registry.register("image.fit", ImageOperationHandler())
@@ -37,6 +42,7 @@ def register_refinement_handlers(registry: OperationRegistry) -> None:
     }:
         registry.register(name, paragraph)
     registry.register("metadata.set_core", MetadataOperationHandler())
+    registry.register("component.import", ComponentImportOperationHandler())
     registry.register("notes.apply_style", NoteOperationHandler())
     registry.register("header_footer.set_page_fields", HeaderFooterOperationHandler())
     character_profile = CharacterProfileOperationHandler()

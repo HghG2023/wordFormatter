@@ -273,7 +273,21 @@ def test_service_applies_exact_cleanup_preserves_business_content_and_is_idempot
     document.save(source)
     original_bytes = source.read_bytes()
 
-    service = MicroTypographyService(_config(cleanup=True, blanks=True))
+    config = _config(cleanup=True, blanks=True)
+    planned = MicroTypographyPlanner(config).plan(MicroTypographyAnalyzer(config).analyze(source))
+    character_by_source: dict[str, set[str]] = {}
+    for intent in planned.intents:
+        if intent["action"] == "micro.apply_character_profile":
+            character_by_source.setdefault(intent["source_ids"][0], set()).add(intent["intent_id"])
+    for intent in planned.intents:
+        if intent["action"] == "cleanup.replace_text_span_exact" and intent["source_ids"][0] in character_by_source:
+            assert character_by_source[intent["source_ids"][0]] <= set(intent["depends_on"])
+    deletions = [intent for intent in planned.intents if intent["action"] == "cleanup.delete_safe_empty_paragraph"]
+    non_deletions = {intent["intent_id"] for intent in planned.intents if intent["action"] != "cleanup.delete_safe_empty_paragraph"}
+    assert deletions and non_deletions <= set(deletions[0]["depends_on"])
+    assert all(deletions[index - 1]["intent_id"] in deletions[index]["depends_on"] for index in range(1, len(deletions)))
+
+    service = MicroTypographyService(config)
     first = service.apply(source, first_output, report_dir=tmp_path / "reports_first")
     assert first["status"] == "passed"
     assert source.read_bytes() == original_bytes

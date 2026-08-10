@@ -33,7 +33,7 @@ FIELD_TYPES = {
     "DOCPROPERTY", "DOCVARIABLE",
 }
 _SPACE = re.compile(r"\s+")
-_PART_PATTERN = re.compile(r"^word/(?:document|header\d+|footer\d+|footnotes|endnotes|comments)\.xml$")
+_PART_PATTERN = re.compile(r"^word/(?:document|settings|header\d+|footer\d+|footnotes|endnotes|comments)\.xml$")
 _RISK_TAGS = {
     "hyperlink": "hyperlink",
     "ins": "revision",
@@ -127,15 +127,16 @@ def build_native_word_inventory(
             inventory.bookmarks.extend(bookmarks)
             inventory.paragraph_maps.extend(paragraph_maps)
             inventory.high_risk_structures.extend(field_risks + bookmark_risks + paragraph_risks)
-            if part_name == "word/document.xml":
+            if part_name == "word/settings.xml":
                 protection = root.find(f".//{W}documentProtection")
-                inventory.protected_document = protection is not None
-                if protection is not None:
+                inventory.protected_document = protection is not None and _protection_enforced(protection)
+                if inventory.protected_document:
                     inventory.high_risk_structures.append({
                         "part_name": part_name,
                         "node_index": _node_index(root, protection),
                         "code": "document_protected",
                         "blocking": True,
+                        "edit": _attribute_local(protection, "edit") or "",
                     })
         inventoried_names = {item["part_name"] for item in inventory.parts}
         for item in package.get("parts", []):
@@ -476,6 +477,11 @@ def _attribute_local(element: etree._Element, name: str) -> str | None:
         if etree.QName(key).localname == name:
             return str(value)
     return None
+
+
+def _protection_enforced(element: etree._Element) -> bool:
+    value = (_attribute_local(element, "enforcement") or "1").strip().casefold()
+    return value not in {"0", "false", "off", "no"}
 
 
 def _element_hash(element: etree._Element) -> str:

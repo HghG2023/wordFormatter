@@ -26,7 +26,7 @@ def test_mainline_tree_render_quality_repairs_heading_jump_and_binds_caption():
     assert first_heading.metadata["level"] == 1
     assert first_heading.metadata["original_level"] == 2
 
-    profile = load_template_profile("examples/templates/default_template_profile.json")
+    profile = load_template_profile("examples/templates/default/template_profile.json")
     render_tree = build_render_tree(tree, profile)
     captions = render_tree.caption_library
     assert len(captions) == 1
@@ -65,7 +65,7 @@ def test_figure_before_caption_keeps_the_figure_with_its_following_caption():
         ),
         "document",
     )
-    profile = load_template_profile("examples/templates/default_template_profile.json")
+    profile = load_template_profile("examples/templates/default/template_profile.json")
 
     render_tree = build_render_tree(tree, profile)
     figure = next(node for node in render_tree.nodes.values() if node.node_type == "figure")

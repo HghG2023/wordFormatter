@@ -21,17 +21,21 @@ class StyleBinding:
     confidence: float
     validation_status: str
     dependencies: tuple[Dict[str, Any], ...] = field(default_factory=tuple)
+    fallback_style: Dict[str, Any] = field(default_factory=dict)
     schema_version: str = STYLE_BINDING_SCHEMA_VERSION
 
     def to_dict(self) -> Dict[str, Any]:
         data = asdict(self)
         data["dependencies"] = list(self.dependencies)
+        if not data["fallback_style"]:
+            data.pop("fallback_style")
         return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "StyleBinding":
         payload = dict(data)
         payload["dependencies"] = tuple(dict(item) for item in payload.get("dependencies", ()))
+        payload["fallback_style"] = dict(payload.get("fallback_style", {}))
         return cls(**payload)
 
     def validate(self) -> None:
@@ -43,3 +47,12 @@ class StyleBinding:
             raise ValueError(f"Style binding is not valid: {self.semantic_role}")
         if not 0.0 <= self.confidence <= 1.0:
             raise ValueError("Style binding confidence must be between 0 and 1.")
+        if self.binding_source == "configured_fallback":
+            if not self.fallback_style:
+                raise ValueError("Configured fallback binding requires fallback_style.")
+            if (
+                str(self.fallback_style.get("style_id", "")) != self.style_id
+                or str(self.fallback_style.get("style_name", "")) != self.style_name
+                or str(self.fallback_style.get("style_type", "")) != self.style_type
+            ):
+                raise ValueError("Configured fallback style identity does not match its binding.")

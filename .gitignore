@@ -49,12 +49,17 @@ dist/
 
 # Runtime output
 output/
+reports/
 examples/output/
+examples/enterprise/example_run/
+examples/refinement/example-*.json
+examples/refinement/example-*.html
 template_repository/
 logs/
 tmp/
 temp/
 .cache/
+/useless/
 *.log
 *.pid
 *.pid.lock
@@ -77,12 +82,6 @@ Thumbs.db
 *.docx
 !examples/enterprise/input.docx
 !examples/enterprise/template_package/template.docx
-!examples/enterprise/example_run/styled.docx
-examples/enterprise/example_run/*
-!examples/enterprise/example_run/styled.docx
-!examples/enterprise/example_run/content_integrity_report.json
-!examples/enterprise/example_run/quality_report.json
-!examples/enterprise/example_run/style_bindings.json
 *.tmp
 *.temp
 *.bak
@@ -92,7 +91,3 @@ examples/enterprise/example_run/*
 # Project data excluded from source-only GitHub upload
 test/
 copystyletest/
-
-# Reusable template assets are part of the product and must stay synchronized.
-!templates/
-!templates/**

@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.shared import Pt
+
 from document_engine.renderer.operation_executor import _resize_images
 from document_engine.renderer.source_locator import SourceLocator
 
@@ -21,6 +24,26 @@ class ImageOperationHandler:
             if not value.get("preserve_aspect_ratio", True):
                 raise ValueError("Image fit may not disable aspect-ratio preservation")
             actual = _resize_images(target, value)
-            return actual, {"media_changed": False, "relationship_changed": False, "layout_changed": actual["extent_elements_resized"] > 0}, [{"kind": "image", **actual}]
+            alignment = str(value.get("alignment", "preserve"))
+            if alignment != "preserve":
+                target.alignment = {
+                    "left": WD_ALIGN_PARAGRAPH.LEFT,
+                    "center": WD_ALIGN_PARAGRAPH.CENTER,
+                    "right": WD_ALIGN_PARAGRAPH.RIGHT,
+                }[alignment]
+            for key in ("space_before_pt", "space_after_pt"):
+                if value.get(key) is not None:
+                    setattr(target.paragraph_format, key.removesuffix("_pt"), Pt(float(value[key])))
+            if value.get("keep_with_next") is not None:
+                target.paragraph_format.keep_with_next = bool(value["keep_with_next"])
+            actual.update({
+                "preset": value.get("preset", "document"), "alignment": alignment,
+                "space_before_pt": value.get("space_before_pt"), "space_after_pt": value.get("space_after_pt"),
+                "keep_with_next": value.get("keep_with_next"),
+            })
+            layout_changed = actual["extent_elements_resized"] > 0 or alignment != "preserve" or any(
+                value.get(key) is not None for key in ("space_before_pt", "space_after_pt", "keep_with_next")
+            )
+            return actual, {"media_changed": False, "relationship_changed": False, "layout_changed": layout_changed}, [{"kind": "image", **actual}]
 
         return execute_safely(operation, run)

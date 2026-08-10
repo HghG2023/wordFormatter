@@ -2,7 +2,7 @@
 
 Run from the repository root with the existing Python environment:
     $env:PYTHONPATH='src'
-    python tests/performance/benchmark_enterprise_pipeline.py --output docs/performance_baseline.json
+    python tests/performance/benchmark_enterprise_pipeline.py --output output/benchmarks/enterprise_pipeline.json
 """
 
 from __future__ import annotations

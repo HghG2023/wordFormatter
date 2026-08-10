@@ -22,8 +22,9 @@ class FieldOperationHandler:
         def run():
             locator = _locator(locator_or_indexes)
             value = dict(operation.get("value") or {})
+            components = [dict(item) for item in value.get("components", [])]
             instruction = " ".join(str(value.get("instruction", "")).split())
-            if not instruction:
+            if not instruction and not components:
                 raise ValueError("Field operation requires an instruction")
             span = _span(operation)
             resolved = locator.resolve_run_span(first_source_ref(operation), span)
@@ -35,9 +36,37 @@ class FieldOperationHandler:
             expected_text = str(operation.get("preconditions", {}).get("expected_text", ""))
             if expected_text and resolved.visible_text[span.start:span.end] != expected_text:
                 raise SourceReferenceError("Field span text precondition changed.", details={"operation_id": operation.get("operation_id")})
-            existing = locator.resolve_field(instruction_contains=instruction)
-            if existing:
-                return {"status": "reused", "instruction": instruction}, {"field_delta": {}}, [{"kind": "field", "status": "reused", "instruction": instruction}]
+            if components:
+                bookmark_name = str(value.get("bookmark_name", ""))
+                if not bookmark_name:
+                    raise ValueError("Caption field group requires a bookmark name")
+                instructions = [" ".join(str(item["instruction"]).split()) for item in components if item.get("instruction")]
+                if _caption_field_group_exists(resolved.paragraph._p, span, bookmark_name, instructions):
+                    return {"status": "reused", "bookmark_name": bookmark_name}, {"field_delta": {}, "bookmark_delta": 0}, [{"kind": "caption_field", "status": "reused", "bookmark_name": bookmark_name}]
+                if locator.resolve_bookmark(bookmark_name):
+                    raise SourceReferenceError(
+                        "Caption bookmark exists outside the requested number span.",
+                        details={"bookmark_name": bookmark_name, "operation_id": operation.get("operation_id")},
+                    )
+                bookmark_id = _next_bookmark_id(locator)
+                details = _replace_with_field_group(resolved, components, bookmark_name, bookmark_id)
+                field_delta: dict[str, int] = {}
+                for item in components:
+                    if item.get("instruction"):
+                        field_type = str(item["instruction"]).split(" ", 1)[0].upper()
+                        field_delta[field_type] = field_delta.get(field_type, 0) + 1
+                return details, {
+                    "field_delta": field_delta, "bookmark_delta": 1,
+                    "visible_field_result_change_allowed": True,
+                }, [{"kind": "caption_field", "status": "written", "bookmark_name": bookmark_name, "bookmark_id": bookmark_id}]
+            if _field_exists_at_span(resolved.paragraph._p, span, instruction):
+                return {
+                    "status": "reused", "instruction": instruction,
+                    "source_id": str(operation.get("source_id", "")), "text_span": span.to_dict(),
+                }, {"field_delta": {}}, [{
+                    "kind": "field", "status": "reused", "instruction": instruction,
+                    "source_id": str(operation.get("source_id", "")), "text_span": span.to_dict(),
+                }]
             details = _replace_with_field(
                 resolved,
                 instruction,
@@ -199,6 +228,165 @@ def _field_runs(instruction: str, cached_result: str, rpr: Any) -> list[Any]:
     end.set(qn("w:fldCharType"), "end")
     end_run.append(end)
     return [begin_run, instruction_run, separate_run, result_run, end_run]
+
+
+def _replace_with_field_group(
+    resolved: ResolvedRunSpan, components: list[dict[str, Any]], bookmark_name: str, bookmark_id: int,
+) -> Dict[str, Any]:
+    selected = list(resolved.nodes)
+    if not selected or resolved.span.length == 0:
+        raise SourceReferenceError("Caption field replacement requires a non-empty text span")
+    first, last = selected[0], selected[-1]
+    first_run, last_run = first.run, last.run
+    if first_run is None or last_run is None:
+        raise SourceReferenceError("Caption field span is not contained by normal runs")
+    rpr = next((deepcopy(child) for child in first_run if etree.QName(child).localname == "rPr"), None)
+    bookmark_start = OxmlElement("w:bookmarkStart")
+    bookmark_start.set(qn("w:id"), str(bookmark_id))
+    bookmark_start.set(qn("w:name"), bookmark_name)
+    bookmark_end = OxmlElement("w:bookmarkEnd")
+    bookmark_end.set(qn("w:id"), str(bookmark_id))
+    inserted: list[Any] = [bookmark_start]
+    for component in components:
+        if component.get("instruction"):
+            inserted.extend(_field_runs(str(component["instruction"]), str(component.get("cached_result", "")), rpr))
+        elif "text" in component:
+            run = _run_with_rpr(rpr)
+            text = OxmlElement("w:t")
+            text.text = str(component.get("text", ""))
+            _preserve_space(text)
+            run.append(text)
+            inserted.append(run)
+    inserted.append(bookmark_end)
+    same_run = first_run is last_run
+    if same_run:
+        run_nodes = [item for item in _paragraph_text_nodes(resolved) if item.run is first_run]
+        run_start = min(item.start for item in run_nodes)
+        run_end = max(item.end for item in run_nodes)
+        prefix = resolved.visible_text[run_start:resolved.span.start]
+        suffix = resolved.visible_text[resolved.span.end:run_end]
+        for item in run_nodes:
+            item.element.text = ""
+        run_nodes[0].element.text = prefix
+        _preserve_space(run_nodes[0].element)
+    else:
+        suffix = last.text[resolved.span.end - last.start:]
+        first.element.text = first.text[:resolved.span.start - first.start]
+        last.element.text = suffix
+        _preserve_space(first.element)
+        _preserve_space(last.element)
+        for item in selected[1:-1]:
+            item.element.text = ""
+    cursor = first_run
+    for element in inserted:
+        cursor.addnext(element)
+        cursor = element
+    if same_run and suffix:
+        suffix_run = _run_with_rpr(rpr)
+        suffix_text = OxmlElement("w:t")
+        suffix_text.text = suffix
+        _preserve_space(suffix_text)
+        suffix_run.append(suffix_text)
+        cursor.addnext(suffix_run)
+    return {
+        "status": "written", "bookmark_name": bookmark_name, "bookmark_id": bookmark_id,
+        "field_count": sum(1 for item in components if item.get("instruction")),
+    }
+
+
+def _caption_field_group_exists(
+    paragraph: Any, span: TextSpan, bookmark_name: str, instructions: list[str],
+) -> bool:
+    position = 0
+    bookmark_start: int | None = None
+    fields: list[tuple[int, int, str]] = []
+    stack: list[dict[str, Any]] = []
+    for element in paragraph.iter():
+        local = etree.QName(element).localname
+        if local == "bookmarkStart" and str(element.get(qn("w:name"), "")) == bookmark_name:
+            bookmark_start = position
+        elif local == "bookmarkEnd" and bookmark_start is not None:
+            bookmark_id = str(element.get(qn("w:id"), ""))
+            matching_start = next((node for node in paragraph.iter() if etree.QName(node).localname == "bookmarkStart" and str(node.get(qn("w:name"), "")) == bookmark_name), None)
+            if matching_start is not None and str(matching_start.get(qn("w:id"), "")) == bookmark_id:
+                normalized = [value for start, end, value in fields if bookmark_start <= start and end <= position]
+                return bookmark_start == span.start and position == span.end and normalized == instructions
+        if local == "fldChar":
+            kind = str(element.get(qn("w:fldCharType"), "")).casefold()
+            if kind == "begin":
+                stack.append({"instruction": [], "result_start": None})
+            elif kind == "separate" and stack:
+                stack[-1]["result_start"] = position
+            elif kind == "end" and stack:
+                frame = stack.pop()
+                if frame["result_start"] is not None:
+                    fields.append((int(frame["result_start"]), position, " ".join("".join(frame["instruction"]).split())))
+            continue
+        if local == "instrText" and stack:
+            stack[-1]["instruction"].append(element.text or "")
+            continue
+        token = _visible_token(element)
+        if token is not None:
+            position += len(token)
+    return False
+
+
+def _next_bookmark_id(locator: SourceLocator) -> int:
+    used = {
+        int(value)
+        for element in locator.document._element.iter()
+        if etree.QName(element).localname == "bookmarkStart"
+        for key, value in element.attrib.items()
+        if etree.QName(key).localname == "id" and str(value).isdigit()
+    }
+    value = 0
+    while value in used:
+        value += 1
+    return value
+
+
+def _field_exists_at_span(paragraph: Any, span: TextSpan, instruction: str) -> bool:
+    """Match an idempotent complex field only at the requested visible span."""
+
+    position = 0
+    stack: list[dict[str, Any]] = []
+    requested_instruction = " ".join(instruction.split())
+    for element in paragraph.iter():
+        local = etree.QName(element).localname
+        if local == "fldChar":
+            kind = str(element.get(qn("w:fldCharType"), "")).casefold()
+            if kind == "begin":
+                stack.append({"instruction": [], "result_start": None})
+            elif kind == "separate" and stack:
+                stack[-1]["result_start"] = position
+            elif kind == "end" and stack:
+                frame = stack.pop()
+                normalized = " ".join("".join(frame["instruction"]).split())
+                if frame["result_start"] == span.start and position == span.end and normalized == requested_instruction:
+                    return True
+            continue
+        if local == "instrText" and stack:
+            stack[-1]["instruction"].append(element.text or "")
+            continue
+        token = _visible_token(element)
+        if token is not None:
+            position += len(token)
+    return False
+
+
+def _visible_token(element: Any) -> str | None:
+    local = etree.QName(element).localname
+    if local == "t":
+        return element.text or ""
+    if local == "tab":
+        return "\t"
+    if local in {"br", "cr"}:
+        return "\n"
+    if local == "noBreakHyphen":
+        return "‑"
+    if local == "softHyphen":
+        return "\u00ad"
+    return None
 
 
 def _run_with_rpr(rpr: Any) -> Any:

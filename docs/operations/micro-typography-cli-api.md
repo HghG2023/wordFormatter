@@ -17,7 +17,7 @@ The existing `process` and `prepare` commands accept:
 
 `--refinement-mode dry-run` writes inventory, language, policy, cleanup, plan, and review reports without a DOCX. `audit-only` emits findings but no mutation intents. `--json` retains machine-readable workflow output.
 
-## Phase-2-only API
+## Standalone API
 
 ```python
 import yaml
@@ -27,7 +27,7 @@ profile = yaml.safe_load(open("profile.yaml", encoding="utf-8"))["micro_typograp
 result = MicroTypographyService(profile).apply(
     "already_styled.docx",
     "already_styled_refined.docx",
-    report_dir="reports/micro_typography",
+    report_dir="output/reports/micro_typography",
 )
 if result["status"] != "passed":
     raise RuntimeError(result)

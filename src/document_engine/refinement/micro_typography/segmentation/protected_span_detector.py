@@ -12,7 +12,7 @@ _STRUCTURAL = frozenset({
 _TOKEN_TYPES = frozenset({
     "url", "email", "windows_path", "unix_path", "doi", "standard_number",
     "version", "model_identifier", "scientific_number", "number_unit", "code",
-    "command", "log",
+    "technical_symbol", "command", "log",
 })
 
 

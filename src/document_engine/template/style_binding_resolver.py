@@ -33,6 +33,10 @@ PARAGRAPH_ROLES = {
     "footnote.normal",
     "endnote.normal",
     "bibliography.entry",
+    "list.item",
+    "step",
+    "clause",
+    "toc.heading",
     *{f"toc.level_{level}" for level in range(1, 10)},
 }
 TABLE_ROLES = {"table.normal"}
@@ -43,6 +47,10 @@ ROLE_FALLBACKS = {
     "footnote.normal": ("paragraph.normal",),
     "endnote.normal": ("paragraph.normal",),
     "bibliography.entry": ("paragraph.normal",),
+    "list.item": ("paragraph.normal",),
+    "step": ("paragraph.normal",),
+    "clause": ("paragraph.normal",),
+    "toc.heading": ("paragraph.normal",),
     **{f"paragraph.{name}": ("paragraph.normal",) for name in ("quote", "note", "warning", "conclusion", "recommendation", "example", "code")},
     **{f"toc.level_{level}": ("paragraph.normal",) for level in range(1, 10)},
 }
@@ -71,11 +79,14 @@ class StyleBindingResolver:
         *,
         strict: bool = True,
         required_roles: Iterable[str] = (),
+        fallback_styles: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         bindings: list[StyleBinding] = []
         issues: list[Dict[str, Any]] = []
         required = sorted(set(required_semantic_roles(tree)) | {str(role) for role in required_roles})
+        fallback_styles = dict(fallback_styles or {})
         chosen: Dict[str, tuple[Any, str, float]] = {}
+        configured_fallbacks: Dict[str, Dict[str, Any]] = {}
         for role in required:
             expected_type = "table" if role in TABLE_ROLES else "paragraph"
             anchor = _anchor_for_role(anchor_mapping, role)
@@ -97,7 +108,7 @@ class StyleBindingResolver:
             if role in chosen:
                 continue
             explicit = profile.style_for(role)
-            if not explicit:
+            if not explicit and role not in fallback_styles:
                 explicit = next((profile.style_for(fallback) for fallback in ROLE_FALLBACKS.get(role, ()) if profile.style_for(fallback)), None)
             if explicit and "," not in explicit and "，" not in explicit:
                 entry = catalog.resolve_unique(explicit, expected_type)
@@ -115,8 +126,30 @@ class StyleBindingResolver:
                 if entry:
                     chosen[role] = (entry, "template_catalog_fallback", 0.95)
                     continue
+            # The configured fallback identity may itself already exist in the
+            # template (for example built-in TOC1..TOC9 styles). In that case
+            # the template remains authoritative and the style is imported;
+            # only a truly absent exact identity is materialized from config.
+            if role in fallback_styles:
+                spec = dict(fallback_styles[role])
+                candidates = [str(spec.get("style_id", "")), str(spec.get("style_name", ""))]
+                resolved = [catalog.resolve_unique(value, expected_type) for value in candidates if value]
+                unique = {entry.style_id: entry for entry in resolved if entry is not None}
+                if len(unique) == 1:
+                    chosen[role] = (next(iter(unique.values())), "template_catalog_fallback", 0.95)
+                    continue
+                if len(unique) > 1:
+                    issues.append({
+                        "code": "fallback_style_identity_ambiguous", "semantic_role": role,
+                        "style_id": spec.get("style_id"), "style_name": spec.get("style_name"),
+                        "candidate_style_ids": sorted(unique),
+                    })
+                    continue
             if explicit and ("," in explicit or "，" in explicit):
                 issues.append({"code": "ambiguous_style_candidate_string", "semantic_role": role, "value": explicit})
+            elif role in fallback_styles:
+                spec = dict(fallback_styles[role])
+                configured_fallbacks[role] = spec
             elif anchor:
                 issues.append(
                     {
@@ -143,6 +176,21 @@ class StyleBindingResolver:
                 confidence=confidence,
                 validation_status="valid",
                 dependencies=tuple(dependencies.get(entry.style_id, [])),
+            )
+            binding.validate()
+            bindings.append(binding)
+        for role, spec in configured_fallbacks.items():
+            binding = StyleBinding(
+                semantic_role=role,
+                style_id=str(spec["style_id"]),
+                style_name=str(spec["style_name"]),
+                style_type=str(spec.get("style_type", "paragraph")),
+                template_uid=catalog.template_uid,
+                template_hash=catalog.template_hash,
+                binding_source="configured_fallback",
+                confidence=1.0,
+                validation_status="valid",
+                fallback_style=spec,
             )
             binding.validate()
             bindings.append(binding)

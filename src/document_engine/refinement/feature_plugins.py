@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Iterable
 
 from document_engine.contracts.source_reference import source_id_of
+from document_engine.input.package_inventory import inspect_docx_package
 
 from .context import RefinementContext
 from .contracts import ExpectedEffects, FeatureFindings, FeaturePlan, RefinementIntent, ReviewItem, TextSpan
+from .native_inventory import build_native_word_inventory
 from .plugin import RefinementPlugin
 
 
@@ -22,6 +25,19 @@ _REFERENCE_PATTERNS = (
     re.compile(r"(?P<prefix>Figure\s+)(?P<number>\d+(?:[-.]\d+)*)", re.IGNORECASE),
     re.compile(r"(?P<prefix>Table\s+)(?P<number>\d+(?:[-.]\d+)*)", re.IGNORECASE),
     re.compile(r"(?P<prefix>Equation\s*[（(]?)(?P<number>\d+(?:[-.]\d+)*)", re.IGNORECASE),
+)
+_PAGE_REFERENCE_PATTERNS = (
+    re.compile(
+        r"(?:如?图|(?:见|参见)?表|(?:由)?式\s*[（(]?)\s*"
+        r"[（(]?(?P<number>[A-Za-z]?\d+(?:[-.．]\d+)*)[）)]?"
+        r"\s*(?:所示)?\s*(?:[，,;；]\s*)?(?:见|位于)?第?\s*(?P<page>\d+)(?=\s*页)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:Figure|Table|Equation)\s+(?P<number>\d+(?:[-.]\d+)*)"
+        r"\s*(?:,|;)?\s*(?:on|at)\s+page\s+(?P<page>\d+)\b",
+        re.IGNORECASE,
+    ),
 )
 _AUTO_FIX = re.compile(r" {2,}|\t{2,}|[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
@@ -116,13 +132,23 @@ class ObjectIdentityPlugin(BasePlugin):
     capabilities = frozenset({"bookmark.write", "object.identity"})
 
     def analyze(self, context: RefinementContext) -> FeatureFindings:
-        facts = [item.to_dict() for item in context.object_registry.objects.values()]
+        caption_owned_nodes = {
+            str(node.metadata.get("target_node_id", ""))
+            for node in context.document_tree.nodes.values()
+            if _caption_will_own_bookmark(context, node)
+        }
+        facts = [
+            {**item.to_dict(), "caption_owned": item.tree_node_id in caption_owned_nodes}
+            for item in context.object_registry.objects.values()
+        ]
         return FeatureFindings(self.name, facts=facts, metrics={"object_count": len(facts)})
 
     def plan(self, context: RefinementContext, findings: FeatureFindings) -> FeaturePlan:
         plan = FeaturePlan(self.name, required_capabilities=set(self.capabilities))
         existing = {item.name for item in context.inventory.bookmarks if not item.broken}
         for fact in findings.facts:
+            if fact.get("caption_owned"):
+                continue
             if fact["bookmark_name"] in existing:
                 continue
             plan.intents.append(self._intent(
@@ -130,7 +156,7 @@ class ObjectIdentityPlugin(BasePlugin):
                 domain="bookmark",
                 object_id=fact["object_id"],
                 source_ids=[fact["source_id"]],
-                effects=ExpectedEffects(bookmark_delta=1),
+                effects=ExpectedEffects(bookmark_delta=1, enforcement="exact"),
                 reason="Create a stable, reusable navigation target for a semantic object.",
                 value={"name": fact["bookmark_name"], "bookmark_id": fact.get("bookmark_id")},
                 target_node_id=fact["tree_node_id"],
@@ -142,36 +168,82 @@ class ObjectIdentityPlugin(BasePlugin):
 class HeadingNumberingPlugin(BasePlugin):
     name = "heading_numbering"
     depends_on = ("object_identity",)
-    capabilities = frozenset({"numbering.multilevel", "paragraph.pagination"})
+    capabilities = frozenset({"numbering.multilevel", "paragraph.pagination", "run_span.replace"})
 
     def analyze(self, context: RefinementContext) -> FeatureFindings:
         facts, reviews = [], []
-        for node in context.document_tree.nodes.values():
-            if node.node_type != "heading":
-                continue
+        headings = sorted(
+            (
+                node for node in context.document_tree.nodes.values()
+                if node.node_type == "heading" and node.source_refs
+                and not node.semantic_role.startswith("appendix")
+                and not re.match(r"^\s*附录(?:\s|[A-Z])", node.text)
+            ),
+            key=lambda node: _source_order(source_id_of(node.source_refs[0])),
+        )
+        counters = [0] * 9
+        policy = str(context.config.heading_numbering.get("remove_manual_numbering", "safe_only"))
+        for node in headings:
             source_id = source_id_of(node.source_refs[0]) if node.source_refs else ""
+            level = max(1, min(9, int(node.metadata.get("level", 1))))
+            counters[level - 1] += 1
+            for index in range(level, len(counters)):
+                counters[index] = 0
+            expected_number = ".".join(str(value) for value in counters[:level])
             match = _HEADING_NUMBER.match(node.text)
+            paragraph_map = context.paragraph_map(source_id)
+            span = TextSpan(match.start(), match.end()) if match else None
+            risks = sorted({
+                flag for run in paragraph_map.slices_for(span) for flag in run.risk_flags
+            }) if paragraph_map and span else []
+            manual_number = _number(match.group("number")) if match else ""
+            upgrade_manual = bool(
+                match and policy == "safe_only" and not risks and manual_number == expected_number
+            )
             facts.append({
                 "node_id": node.node_id,
                 "source_id": source_id,
                 "object_id": context.object_registry.by_node.get(node.node_id, ""),
-                "level": int(node.metadata.get("level", 1)),
+                "level": level,
                 "has_manual_number": bool(match and match.group(0).strip()),
+                "upgrade_manual": upgrade_manual,
+                "manual_prefix": match.group(0) if match else "",
+                "expected_number": expected_number,
                 "text_span": [match.start(), match.end()] if match else None,
             })
-            if match:
+            if match and not upgrade_manual:
                 reviews.append(self._review(
                     "manual_heading_number_preserved",
-                    "The heading contains a manual number; it was preserved because safe span removal requires an explicit policy proof.",
+                    "The heading contains a manual number that could not be proven equivalent to the native numbering plan.",
                     source_ids=[source_id],
                     object_id=context.object_registry.by_node.get(node.node_id, ""),
+                    details={
+                        "manual_number": manual_number, "expected_number": expected_number,
+                        "policy": policy, "risk_flags": risks,
+                    },
                 ))
+        migration_blocked = any(fact["has_manual_number"] and not fact["upgrade_manual"] for fact in facts)
+        if migration_blocked:
+            for fact in facts:
+                fact["allow_native_numbering"] = False
+                if fact["upgrade_manual"]:
+                    fact["upgrade_manual"] = False
+                    reviews.append(self._review(
+                        "manual_heading_migration_sequence_blocked",
+                        "A proven manual prefix was preserved because another heading prevents an all-document numbering migration.",
+                        source_ids=[fact["source_id"]], object_id=fact["object_id"],
+                    ))
+        else:
+            for fact in facts:
+                fact["allow_native_numbering"] = True
         return FeatureFindings(self.name, facts=facts, review_items=reviews)
 
     def plan(self, context: RefinementContext, findings: FeatureFindings) -> FeaturePlan:
         plan = FeaturePlan(self.name, review_items=list(findings.review_items), required_capabilities=set(self.capabilities))
         for fact in findings.facts:
-            if fact["has_manual_number"]:
+            if not fact.get("allow_native_numbering", True):
+                continue
+            if fact["has_manual_number"] and not fact["upgrade_manual"]:
                 continue
             plan.intents.append(self._intent(
                 action="numbering.apply_heading",
@@ -184,6 +256,7 @@ class HeadingNumberingPlugin(BasePlugin):
                     "level": fact["level"],
                     "scheme": context.config.heading_numbering.get("scheme", "chapter_decimal"),
                     "appendix_scheme": context.config.heading_numbering.get("appendix_scheme", "alpha_decimal"),
+                    "fallback": context.config.heading_numbering.get("fallback", {}),
                 },
                 target_node_id=fact["node_id"],
             ))
@@ -196,6 +269,8 @@ class CaptionPlugin(BasePlugin):
     capabilities = frozenset({"field.seq", "run_span.replace"})
 
     def analyze(self, context: RefinementContext) -> FeatureFindings:
+        if not bool(context.config.caption.get("upgrade_manual", True)):
+            return FeatureFindings(self.name, metrics={"upgrade_manual": False})
         facts, reviews = [], []
         for node in context.document_tree.nodes.values():
             if node.node_type != "caption":
@@ -207,12 +282,14 @@ class CaptionPlugin(BasePlugin):
             if raw and raw.content_features.get("has_field"):
                 continue
             if match is None or target is None:
-                reviews.append(self._review(
+                review = _policy_review(
+                    self, str(context.config.caption.get("unresolved_action", "review")),
                     "caption_unresolved",
                     "Caption numbering was left unchanged because its number span or target was not unique.",
-                    source_ids=[source_id],
-                    object_id=target.object_id if target else "",
-                ))
+                    source_ids=[source_id], object_id=target.object_id if target else "",
+                )
+                if review is not None:
+                    reviews.append(review)
                 continue
             start, end = match.span("number")
             paragraph_map = context.paragraph_map(source_id)
@@ -229,12 +306,51 @@ class CaptionPlugin(BasePlugin):
             caption_type = str(node.metadata.get("caption_type", "figure"))
             if match.group("label").lower() == "equation" or match.group("label") == "公式":
                 caption_type = "formula"
+            if caption_type == "formula" and context.config.formula.get("numbering", "chapter") == "preserve":
+                continue
+            profile = dict(context.config.caption.get("profiles", {}).get(caption_type, {}))
+            configured_label = str(profile.get("label", match.group("label")))
+            label_start, label_end = match.span("label")
+            label_risks = sorted({
+                flag for run in paragraph_map.slices_for(TextSpan(label_start, label_end)) for flag in run.risk_flags
+            }) if paragraph_map else []
+            rewrite_label = bool(context.config.caption.get("rewrite_label", False))
+            label_mismatch = configured_label.casefold() != match.group("label").casefold()
+            if label_mismatch and (not rewrite_label or label_risks):
+                reviews.append(self._review(
+                    "caption_label_mismatch_preserved",
+                    "The caption label differs from the configured profile and was preserved.",
+                    source_ids=[source_id], object_id=target.object_id,
+                    details={
+                        "actual_label": match.group("label"), "configured_label": configured_label,
+                        "rewrite_enabled": rewrite_label, "risk_flags": label_risks,
+                    },
+                ))
+            desired_position = str(profile.get("position", "below" if caption_type == "figure" else "above"))
+            source_order = _source_order(source_id)
+            target_order = _source_order(target.source_id)
+            position_mismatch = source_order >= 0 and target_order >= 0 and (
+                (desired_position == "above" and source_order >= target_order)
+                or (desired_position == "below" and source_order <= target_order)
+            )
+            if position_mismatch:
+                reviews.append(self._review(
+                    "caption_position_mismatch",
+                    "Caption numbering can be upgraded, but block reordering was preserved for review.",
+                    source_ids=[source_id, target.source_id], object_id=target.object_id,
+                    details={"caption_type": caption_type, "configured_position": desired_position},
+                ))
             facts.append({
                 "node_id": node.node_id,
                 "source_id": source_id,
                 "target_object_id": target.object_id,
                 "bookmark_name": target.bookmark_name,
                 "caption_type": caption_type,
+                "configured_position": desired_position,
+                "label_replacement": configured_label if label_mismatch and rewrite_label and not label_risks else "",
+                "label_start": label_start,
+                "label_end": label_end,
+                "original_label": match.group("label"),
                 "start": start,
                 "end": end,
                 "cached_result": match.group("number"),
@@ -244,7 +360,15 @@ class CaptionPlugin(BasePlugin):
     def plan(self, context: RefinementContext, findings: FeatureFindings) -> FeaturePlan:
         plan = FeaturePlan(self.name, review_items=list(findings.review_items), required_capabilities=set(self.capabilities))
         for fact in findings.facts:
-            sequence = {"figure": "Figure", "table": "Table", "formula": "Equation"}.get(fact["caption_type"], fact["caption_type"].title())
+            profiles = dict(context.config.caption.get("profiles", {}))
+            profile = dict(profiles.get(fact["caption_type"], {}))
+            sequence = str(profile.get("sequence") or {"figure": "Figure", "table": "Table", "formula": "Equation"}.get(fact["caption_type"], fact["caption_type"].title()))
+            components = _caption_field_components(profile, sequence, fact["cached_result"])
+            field_delta: dict[str, int] = {}
+            for component in components:
+                if component.get("instruction"):
+                    field_type = str(component["instruction"]).split(" ", 1)[0].upper()
+                    field_delta[field_type] = field_delta.get(field_type, 0) + 1
             plan.intents.append(self._intent(
                 action="field.create_seq",
                 domain="field",
@@ -253,19 +377,41 @@ class CaptionPlugin(BasePlugin):
                 anchor="replace_span",
                 span=TextSpan(fact["start"], fact["end"]),
                 effects=ExpectedEffects(
-                    field_delta={"SEQ": 1},
+                    field_delta=field_delta,
+                    bookmark_delta=1,
                     visible_field_result_change_allowed=True,
                     generated_text_classification="field_result",
+                    enforcement="exact",
                 ),
                 reason="Upgrade only the manual caption number span to a native SEQ field.",
                 value={
-                    "instruction": f"SEQ {sequence} \\* ARABIC",
+                    "components": components,
                     "cached_result": fact["cached_result"],
                     "sequence": sequence,
+                    "bookmark_name": fact["bookmark_name"],
+                    "profile": profile,
                 },
                 target_node_id=fact["node_id"],
-                preconditions={"bookmark_name": fact["bookmark_name"]},
+                preconditions={"bookmark_name": fact["bookmark_name"], "expected_text": fact["cached_result"]},
             ))
+            if fact.get("label_replacement"):
+                plan.intents.append(self._intent(
+                    action="text.replace_span",
+                    domain="typography",
+                    object_id=fact["target_object_id"],
+                    source_ids=[fact["source_id"]],
+                    anchor="replace_span",
+                    span=TextSpan(fact["label_start"], fact["label_end"]),
+                    effects=ExpectedEffects(
+                        literal_business_text_change_allowed=True,
+                        generated_text_classification="configured_caption_label",
+                        enforcement="exact",
+                    ),
+                    reason="Replace the caption label only because the explicit profile enabled label rewriting.",
+                    value={"text": fact["label_replacement"], "expected_text": fact["original_label"]},
+                    target_node_id=fact["node_id"],
+                    preconditions={"expected_text": fact["original_label"]},
+                ))
         return plan
 
 
@@ -275,12 +421,18 @@ class CrossReferencePlugin(BasePlugin):
     capabilities = frozenset({"field.ref", "field.pageref", "run_span.replace"})
 
     def analyze(self, context: RefinementContext) -> FeatureFindings:
+        if not bool(context.config.cross_reference.get("replace_manual_number", True)):
+            return FeatureFindings(self.name, metrics={"replace_manual_number": False})
         target_index: dict[tuple[str, str], list[Any]] = {}
         for node in context.document_tree.nodes.values():
             if node.node_type == "caption":
                 match = _CAPTION.match(node.text)
                 target = context.object_registry.for_node(str(node.metadata.get("target_node_id", "")))
-                if match and target:
+                bookmark_ready = bool(target and any(
+                    item.name == target.bookmark_name and not item.broken
+                    for item in context.inventory.bookmarks
+                ))
+                if match and target and (_caption_will_own_bookmark(context, node) or bookmark_ready):
                     kind = _reference_kind(match.group("label"))
                     target_index.setdefault((kind, _number(match.group("number"))), []).append(target)
             elif node.node_type == "heading":
@@ -296,23 +448,21 @@ class CrossReferencePlugin(BasePlugin):
             if node.node_type not in {"paragraph", "references", "reference", "reference_normal"}:
                 continue
             source_id = source_id_of(node.source_refs[0]) if node.source_refs else ""
-            raw = context.raw_for_source(source_id)
-            if raw and raw.content_features.get("has_field"):
-                continue
             paragraph_map = context.paragraph_map(source_id)
-            if paragraph_map and paragraph_map.risk_flags:
-                continue
             for pattern in _REFERENCE_PATTERNS:
                 for match in pattern.finditer(node.text):
                     kind = _pattern_kind(match.group("prefix"))
                     candidates = target_index.get((kind, _number(match.group("number"))), [])
                     if len(candidates) != 1:
-                        reviews.append(self._review(
+                        review = _policy_review(
+                            self, str(context.config.cross_reference.get("unresolved_action", "review")),
                             "reference_target_not_unique",
                             "Manual reference was preserved because its target did not resolve uniquely.",
                             source_ids=[source_id],
                             details={"kind": kind, "identifier": match.group("number"), "candidate_count": len(candidates)},
-                        ))
+                        )
+                        if review is not None:
+                            reviews.append(review)
                         continue
                     start, end = match.span("number")
                     span = TextSpan(start, end)
@@ -336,27 +486,61 @@ class CrossReferencePlugin(BasePlugin):
                         "end": end,
                         "cached_result": match.group("number"),
                     })
+            if context.config.cross_reference.get("enable_pageref", True):
+                for pattern in _PAGE_REFERENCE_PATTERNS:
+                    for match in pattern.finditer(node.text):
+                        prefix = match.group(0)[: match.start("number") - match.start()]
+                        kind = _pattern_kind(prefix)
+                        candidates = target_index.get((kind, _number(match.group("number"))), [])
+                        if len(candidates) != 1:
+                            continue
+                        start, end = match.span("page")
+                        span = TextSpan(start, end)
+                        risks = sorted({flag for run in paragraph_map.slices_for(span) for flag in run.risk_flags}) if paragraph_map else []
+                        if risks:
+                            reviews.append(self._review(
+                                "pageref_span_high_risk",
+                                "Manual page reference overlaps protected Word structures and was preserved.",
+                                source_ids=[source_id], object_id=candidates[0].object_id,
+                                details={"risk_flags": risks},
+                            ))
+                            continue
+                        facts.append({
+                            "node_id": node.node_id,
+                            "source_id": source_id,
+                            "target_object_id": candidates[0].object_id,
+                            "bookmark_name": candidates[0].bookmark_name,
+                            "kind": kind,
+                            "field_type": "PAGEREF",
+                            "start": start,
+                            "end": end,
+                            "cached_result": match.group("page"),
+                        })
         return FeatureFindings(self.name, facts=facts, review_items=reviews)
 
     def plan(self, context: RefinementContext, findings: FeatureFindings) -> FeaturePlan:
         plan = FeaturePlan(self.name, review_items=list(findings.review_items), required_capabilities=set(self.capabilities))
         for fact in findings.facts:
             switches = " \\h" if context.config.cross_reference.get("hyperlink", True) else ""
+            field_type = str(fact.get("field_type", "REF"))
+            if field_type == "REF" and fact["kind"] in {"heading", "appendix"}:
+                switches += " \\n"
             plan.intents.append(self._intent(
-                action="field.create_ref",
+                action="field.create_pageref" if field_type == "PAGEREF" else "field.create_ref",
                 domain="field",
                 object_id=fact["target_object_id"],
                 source_ids=[fact["source_id"]],
                 anchor="replace_span",
                 span=TextSpan(fact["start"], fact["end"]),
-                effects=ExpectedEffects(field_delta={"REF": 1}, visible_field_result_change_allowed=True, generated_text_classification="field_result"),
-                reason="Replace only the uniquely resolved manual reference number with REF.",
+                effects=ExpectedEffects(field_delta={field_type: 1}, visible_field_result_change_allowed=True, generated_text_classification="field_result", enforcement="exact"),
+                reason=f"Replace only the uniquely resolved manual reference number with {field_type}.",
                 value={
-                    "instruction": f"REF {fact['bookmark_name']}{switches}",
+                    "instruction": f"{field_type} {fact['bookmark_name']}{switches}",
                     "cached_result": fact["cached_result"],
                     "bookmark_name": fact["bookmark_name"],
                 },
                 target_node_id=fact["node_id"],
+                preconditions={"expected_text": fact["cached_result"]},
             ))
         return plan
 
@@ -364,7 +548,7 @@ class CrossReferencePlugin(BasePlugin):
 class TocPlugin(BasePlugin):
     name = "toc"
     depends_on = ("heading_numbering", "cross_reference")
-    capabilities = frozenset({"field.toc", "paragraph.insert"})
+    capabilities = frozenset({"field.toc", "paragraph.insert", "style.semantic", "paragraph.pagination"})
 
     def analyze(self, context: RefinementContext) -> FeatureFindings:
         existing = [item for item in context.inventory.fields if item.field_type == "TOC" and not item.broken]
@@ -394,21 +578,45 @@ class TocPlugin(BasePlugin):
         return FeatureFindings(self.name, facts=facts, review_items=reviews)
 
     def plan(self, context: RefinementContext, findings: FeatureFindings) -> FeaturePlan:
-        plan = FeaturePlan(self.name, review_items=list(findings.review_items), required_capabilities=set(self.capabilities), generated_artifacts={"toc"})
+        levels = context.config.toc.get("levels", [1, 3])
+        style_roles = dict(context.config.toc.get("level_style_roles", {}))
+        required_styles = ({
+            str(style_roles.get(str(level), f"toc.level_{level}"))
+            for level in range(int(levels[0]), int(levels[1]) + 1)
+        } if findings.facts else set())
+        heading_style = str(context.config.toc.get("heading_style_role", "toc.heading"))
+        if heading_style and any(not fact.get("existing", False) for fact in findings.facts):
+            required_styles.add(heading_style)
+        plan = FeaturePlan(
+            self.name, review_items=list(findings.review_items), required_capabilities=set(self.capabilities),
+            generated_artifacts={"toc"}, required_semantic_roles=required_styles,
+        )
         for fact in findings.facts:
             if fact["existing"]:
                 continue
-            levels = context.config.toc.get("levels", [1, 3])
+            if heading_style:
+                plan.intents.append(self._intent(
+                    action="paragraph.format_semantic",
+                    domain="paragraph",
+                    object_id=f"toc-heading:{fact['source_id']}",
+                    source_ids=[fact["source_id"]],
+                    effects=ExpectedEffects(style_changes=[heading_style]),
+                    reason="Apply the exact template-owned TOC heading style or its configured fallback.",
+                    value={"semantic_role": heading_style, "keep_together": True, "keep_with_next": True},
+                    target_node_id=fact["node_id"],
+                ))
             switches = f'\\o "{int(levels[0])}-{int(levels[1])}"'
             if context.config.toc.get("hyperlinks", True):
                 switches += " \\h \\z \\u"
+            if not context.config.toc.get("show_page_numbers", True):
+                switches += " \\n"
             plan.intents.append(self._intent(
                 action="toc.insert",
                 domain="toc",
                 object_id="generated:toc",
                 source_ids=[fact["source_id"]],
                 anchor="after",
-                effects=ExpectedEffects(field_delta={"TOC": 1}, paragraph_delta=1, visible_field_result_change_allowed=True, generated_text_classification="toc"),
+                effects=ExpectedEffects(field_delta={"TOC": 1}, paragraph_delta=1, visible_field_result_change_allowed=True, generated_text_classification="toc", enforcement="exact"),
                 reason="Insert one native TOC at the uniquely identified front-matter anchor.",
                 value={"instruction": f"TOC {switches}", "cached_result": "右键更新目录"},
                 target_node_id=fact["node_id"],
@@ -419,10 +627,13 @@ class TocPlugin(BasePlugin):
 class SectionPlugin(BasePlugin):
     name = "section"
     depends_on = ("toc",)
-    capabilities = frozenset({"section.create", "section.restore", "page.numbering"})
+    capabilities = frozenset({"section.create", "section.restore", "page.numbering", "page.setup"})
 
     def analyze(self, context: RefinementContext) -> FeatureFindings:
         facts, reviews = [], []
+        page_setup = dict(context.config.section.get("page_setup", {}))
+        if page_setup.get("enabled", False):
+            facts.append({"kind": "page_setup", "config": page_setup})
         if context.config.section.get("front_matter_roman_pages", True) and int(context.inventory.counts.get("page_numbering", 0)) == 0:
             headings = [
                 node
@@ -430,12 +641,36 @@ class SectionPlugin(BasePlugin):
                 if node.node_type == "heading" and int(node.metadata.get("level", 1)) == 1 and node.source_refs
             ]
             headings.sort(key=lambda node: source_id_of(node.source_refs[0]))
-            if headings:
-                boundary = headings[0]
+            configured_anchor = str(context.config.section.get("body_start_anchor", "auto"))
+            explicit_boundary = next(
+                (node for node in context.document_tree.nodes.values() if node.source_refs and source_id_of(node.source_refs[0]) == configured_anchor),
+                None,
+            ) if configured_anchor not in {"", "auto"} else None
+            if explicit_boundary is not None or headings:
+                boundary = explicit_boundary or headings[0]
                 source_id = source_id_of(boundary.source_refs[0])
                 match = re.fullmatch(r"src_(\d{6})", source_id)
                 if match and int(match.group(1)) > 1:
                     facts.append({"kind": "page_numbering", "node_id": boundary.node_id, "source_id": source_id})
+        for index, request in enumerate(context.config.section.get("breaks", [])):
+            if not isinstance(request, dict):
+                reviews.append(self._review("section_break_invalid", "A configured section break is not an object.", blocking=True))
+                continue
+            anchor = str(request.get("anchor", ""))
+            node = next(
+                (item for item in context.document_tree.nodes.values() if item.source_refs and source_id_of(item.source_refs[0]) == anchor),
+                None,
+            )
+            if node is None:
+                reviews.append(self._review(
+                    "section_break_anchor_missing", "A configured section-break anchor does not exist.",
+                    blocking=True, details={"index": index, "anchor": anchor},
+                ))
+                continue
+            facts.append({
+                "kind": "explicit_break", "node_id": node.node_id, "source_id": anchor,
+                "request": dict(request),
+            })
         for node in context.document_tree.nodes.values():
             if node.node_type != "table":
                 continue
@@ -445,15 +680,49 @@ class SectionPlugin(BasePlugin):
                 continue
             columns = int(raw.content_features.get("column_count", 0))
             merged = list(raw.content_features.get("merged_cells", []))
-            if columns >= 8 and not merged:
+            wide_policy = str(context.config.table.get("wide_table_policy", "preserve"))
+            landscape_enabled = bool(context.config.section.get("wide_table_landscape", False))
+            if columns >= 8 and not merged and wide_policy == "landscape_section" and landscape_enabled:
                 facts.append({"kind": "wide_table", "node_id": node.node_id, "source_id": source_id, "columns": columns})
-            elif columns >= 8:
+            elif columns >= 8 and not merged and wide_policy == "review":
+                reviews.append(self._review(
+                    "wide_table_review", "A wide table requires an explicit section-layout decision.",
+                    source_ids=[source_id], details={"columns": columns},
+                ))
+            elif columns >= 8 and merged:
                 reviews.append(self._review("wide_complex_table", "A wide table with merged cells requires a manual landscape-section decision.", source_ids=[source_id]))
         return FeatureFindings(self.name, facts=facts, review_items=reviews)
 
     def plan(self, context: RefinementContext, findings: FeatureFindings) -> FeaturePlan:
         plan = FeaturePlan(self.name, review_items=list(findings.review_items), required_capabilities=set(self.capabilities))
         for fact in findings.facts:
+            if fact.get("kind") == "page_setup":
+                plan.intents.append(self._intent(
+                    action="section.apply_page_setup",
+                    domain="section",
+                    object_id="document:page_setup",
+                    source_ids=[],
+                    effects=ExpectedEffects(),
+                    reason="Apply explicitly configured page, margin, header/footer-distance, gutter, and column geometry.",
+                    value=fact["config"],
+                    target_node_id=context.document_tree.root_id,
+                ))
+                continue
+            if fact.get("kind") == "explicit_break":
+                request = fact["request"]
+                plan.intents.append(self._intent(
+                    action="section.insert_break",
+                    domain="section",
+                    object_id=f"section-break:{fact['source_id']}:{request.get('position', 'before')}",
+                    source_ids=[fact["source_id"]],
+                    anchor=str(request.get("position", "before")),
+                    effects=ExpectedEffects(section_delta=1, paragraph_delta=1, enforcement="exact"),
+                    risk="medium",
+                    reason="Insert an explicitly anchored section boundary with isolated page-number policy.",
+                    value=request,
+                    target_node_id=fact["node_id"],
+                ))
+                continue
             if fact.get("kind") == "page_numbering":
                 plan.intents.append(self._intent(
                     action="section.configure_page_numbering",
@@ -461,10 +730,14 @@ class SectionPlugin(BasePlugin):
                     object_id="document:page_numbering",
                     source_ids=[fact["source_id"]],
                     anchor="before",
-                    effects=ExpectedEffects(section_delta=1, paragraph_delta=1, numbering_changes=["front.lower_roman", "body.decimal"]),
+                    effects=ExpectedEffects(section_delta=1, paragraph_delta=1, numbering_changes=["front.lower_roman", "body.decimal"], enforcement="exact"),
                     risk="medium",
                     reason="Create an explicit front-matter/body boundary with Roman and decimal page numbering.",
-                    value={"front_format": "lowerRoman", "front_start": 1, "body_format": "decimal", "body_start": int(context.config.section.get("body_page_start", 1))},
+                    value={
+                        "front_format": "lowerRoman", "front_start": 1,
+                        "body_format": "decimal", "body_start": int(context.config.section.get("body_page_start", 1)),
+                        "break_type": str(context.config.section.get("body_section_break", "next_page")),
+                    },
                     target_node_id=fact["node_id"],
                 ))
                 continue
@@ -475,7 +748,7 @@ class SectionPlugin(BasePlugin):
                 domain="section",
                 object_id=context.object_registry.by_node.get(fact["node_id"], ""),
                 source_ids=[fact["source_id"]],
-                effects=ExpectedEffects(section_delta=2, paragraph_delta=2),
+                effects=ExpectedEffects(section_delta=2, paragraph_delta=2, enforcement="exact"),
                 risk="medium",
                 reason="Wrap a proven simple wide table in landscape sections and restore portrait afterwards.",
                 value={"restore_orientation": "portrait"},
@@ -573,6 +846,11 @@ class ImagePlugin(BasePlugin):
                 value={
                     "max_width_inches": float(context.config.image.get("max_width_inches", 6.0)),
                     "preserve_aspect_ratio": bool(context.config.image.get("preserve_aspect_ratio", True)),
+                    "preset": context.config.image.get("preset", "document"),
+                    "alignment": context.config.image.get("alignment", "preserve"),
+                    "space_before_pt": context.config.image.get("space_before_pt"),
+                    "space_after_pt": context.config.image.get("space_after_pt"),
+                    "keep_with_next": context.config.image.get("keep_with_next"),
                 },
                 target_node_id=fact["node_id"],
             ))
@@ -585,27 +863,109 @@ class FormulaPlugin(BasePlugin):
     capabilities = frozenset({"formula.layout", "field.seq"})
 
     def analyze(self, context: RefinementContext) -> FeatureFindings:
-        facts = []
+        facts, reviews = [], []
+        formula_caption_targets = {
+            str(node.metadata.get("target_node_id", ""))
+            for node in context.document_tree.nodes.values()
+            if node.node_type == "caption" and (
+                str(node.metadata.get("caption_type", "")) == "formula"
+                or bool(re.match(r"^\s*(?:公式|Equation)", node.text, re.IGNORECASE))
+            )
+        }
+        numbering = str(context.config.formula.get("numbering", "chapter"))
         for node in context.document_tree.nodes.values():
             source_id = source_id_of(node.source_refs[0]) if node.source_refs else ""
             raw = context.raw_for_source(source_id)
             if node.node_type == "formula" or (raw and raw.content_features.get("has_formula")):
                 facts.append({"node_id": node.node_id, "source_id": source_id})
-        return FeatureFindings(self.name, facts=facts)
+                if numbering != "preserve" and (
+                    node.node_id not in formula_caption_targets or not context.config.plugin_enabled("caption")
+                ):
+                    reviews.append(self._review(
+                        "formula_caption_missing",
+                        "Formula numbering is configured, but no upgradeable formula caption is bound to this formula.",
+                        source_ids=[source_id], details={"numbering": numbering},
+                    ))
+        return FeatureFindings(self.name, facts=facts, review_items=reviews)
 
     def plan(self, context: RefinementContext, findings: FeatureFindings) -> FeaturePlan:
-        plan = FeaturePlan(self.name, required_capabilities=set(self.capabilities), required_semantic_roles={"formula.normal"})
+        style_role = str(context.config.formula.get("style_role", "formula.normal"))
+        plan = FeaturePlan(
+            self.name, review_items=list(findings.review_items), required_capabilities=set(self.capabilities),
+            required_semantic_roles={style_role} if findings.facts else set(),
+        )
         for fact in findings.facts:
             plan.intents.append(self._intent(
                 action="formula.format",
                 domain="formula",
                 object_id=context.object_registry.by_node.get(fact["node_id"], ""),
                 source_ids=[fact["source_id"]],
-                effects=ExpectedEffects(style_changes=["formula.normal"]),
+                effects=ExpectedEffects(style_changes=[style_role]),
                 reason="Center native OMML formula content while preserving its editable representation.",
-                value={"alignment": "center", "keep_together": True},
+                value={
+                    "semantic_role": style_role,
+                    "alignment": context.config.formula.get("alignment", "center"),
+                    "keep_together": bool(context.config.formula.get("keep_together", True)),
+                },
                 target_node_id=fact["node_id"],
             ))
+        return plan
+
+
+class TechnicalContentPlugin(BasePlugin):
+    name = "technical_content"
+    depends_on = ("paragraph_types", "formula")
+    capabilities = frozenset({"style.semantic", "micro_typography.character_profile"})
+
+    def analyze(self, context: RefinementContext) -> FeatureFindings:
+        facts = []
+        code_enabled = bool(context.config.technical_content.get("code", {}).get("enabled", True))
+        paragraph_plugin_enabled = context.config.plugin_enabled("paragraph_types")
+        if code_enabled and not paragraph_plugin_enabled:
+            for node in context.document_tree.nodes.values():
+                if node.semantic_role in {"code", "paragraph.code"} and node.source_refs:
+                    facts.append({
+                        "kind": "code", "node_id": node.node_id,
+                        "source_id": source_id_of(node.source_refs[0]),
+                    })
+        return FeatureFindings(self.name, facts=facts, metrics={
+            "code_block_count": len(facts),
+            "unit_policy_enabled": bool(context.config.technical_content.get("units", {}).get("enabled", True)),
+            "symbol_policy_enabled": bool(context.config.technical_content.get("symbols", {}).get("enabled", True)),
+        })
+
+    def plan(self, context: RefinementContext, findings: FeatureFindings) -> FeaturePlan:
+        required = {"paragraph.code"} if findings.facts else set()
+        plan = FeaturePlan(self.name, required_capabilities=set(self.capabilities), required_semantic_roles=required)
+        for fact in findings.facts:
+            plan.intents.append(self._intent(
+                action="paragraph.format_semantic",
+                domain="paragraph",
+                object_id="",
+                source_ids=[fact["source_id"]],
+                effects=ExpectedEffects(style_changes=["paragraph.code"]),
+                reason="Apply the configured code-block style without rewriting whitespace or technical text.",
+                value={"semantic_role": "paragraph.code", "keep_together": True},
+                target_node_id=fact["node_id"],
+            ))
+            if fact["upgrade_manual"]:
+                plan.intents.append(self._intent(
+                    action="text.replace_span",
+                    domain="typography",
+                    object_id=fact["object_id"],
+                    source_ids=[fact["source_id"]],
+                    anchor="replace_span",
+                    span=TextSpan.from_value(fact["text_span"]),
+                    effects=ExpectedEffects(
+                        literal_business_text_change_allowed=True,
+                        generated_text_classification="native_heading_numbering_migration",
+                        enforcement="exact",
+                    ),
+                    reason="Remove a proven-equivalent manual heading prefix after native numbering is registered.",
+                    value={"text": "", "expected_text": fact["manual_prefix"]},
+                    target_node_id=fact["node_id"],
+                    preconditions={"expected_text": fact["manual_prefix"]},
+                ))
         return plan
 
 
@@ -620,6 +980,8 @@ class TypographyPlugin(BasePlugin):
         # writers for the same exact span.
         if context.config.plugin_enabled("micro_typography"):
             return FeatureFindings(self.name, metrics={"superseded_by": "micro_typography"})
+        if not bool(context.config.typography.get("auto_fix", True)):
+            return FeatureFindings(self.name, metrics={"auto_fix": False})
         facts, reviews = [], []
         for node in context.document_tree.nodes.values():
             if node.node_type not in {"paragraph", "references", "reference", "reference_normal", "heading", "caption", "document_title"}:
@@ -674,11 +1036,82 @@ class FrontMatterPlugin(BasePlugin):
         for key in sorted(sensitive):
             reviews.append(self._review("sensitive_metadata_review", f"Sensitive metadata field '{key}' requires an explicit template binding."))
             metadata.pop(key, None)
-        return FeatureFindings(self.name, facts=[{"metadata": metadata}] if metadata else [], review_items=reviews)
+        facts = [{"kind": "metadata", "metadata": metadata}] if metadata else []
+        for index, component in enumerate(context.config.front_matter.get("components", [])):
+            if not isinstance(component, dict) or not component.get("source_docx"):
+                reviews.append(self._review("component_config_invalid", "A front-matter component requires source_docx.", blocking=True, details={"index": index}))
+                continue
+            path = Path(str(component["source_docx"])).expanduser().resolve()
+            if path.suffix.lower() != ".docx" or not path.is_file():
+                reviews.append(self._review("component_source_missing", "A configured page component DOCX does not exist.", blocking=True, details={"index": index, "source_docx": str(path)}))
+                continue
+            position = str(component.get("position", "document_start"))
+            anchor = str(component.get("anchor", ""))
+            target = None
+            if position != "document_start":
+                target = next(
+                    (node for node in context.document_tree.nodes.values() if node.source_refs and source_id_of(node.source_refs[0]) == anchor),
+                    None,
+                )
+                if target is None:
+                    reviews.append(self._review("component_anchor_missing", "A page component anchor does not exist.", blocking=True, details={"index": index, "anchor": anchor}))
+                    continue
+            package = inspect_docx_package(path)
+            component_inventory = build_native_word_inventory(path)
+            if component_inventory.protected_document or component_inventory.signed_document or component_inventory.macro_enabled:
+                reviews.append(self._review(
+                    "component_source_unsafe", "A protected, signed, or macro-enabled component cannot be imported.",
+                    blocking=True, details={"index": index, "source_docx": str(path)},
+                ))
+                continue
+            facts.append({
+                "kind": "component", "index": index, "source_docx": str(path),
+                "position": position, "anchor": anchor,
+                "node_id": target.node_id if target else context.document_tree.root_id,
+                "package": package, "inventory": component_inventory, "config": dict(component),
+            })
+        return FeatureFindings(self.name, facts=facts, review_items=reviews)
 
     def plan(self, context: RefinementContext, findings: FeatureFindings) -> FeaturePlan:
         plan = FeaturePlan(self.name, review_items=list(findings.review_items), required_capabilities=set(self.capabilities))
         for fact in findings.facts:
+            if fact.get("kind") == "component":
+                package = fact["package"]
+                component_inventory = fact["inventory"]
+                plan.required_semantic_roles.update(
+                    str(role) for role in fact["config"].get("required_style_roles", [])
+                )
+                relationship_count = int(package.get("image_relationship_count", 0)) + int(package.get("hyperlink_relationship_count", 0))
+                embedded_section_count = max(0, int(package.get("section_count", 1)) - 1) if fact["config"].get("allow_sections", False) else 0
+                field_delta: dict[str, int] = {}
+                for field in component_inventory.fields:
+                    field_delta[field.field_type] = field_delta.get(field.field_type, 0) + 1
+                plan.required_capabilities.add("component.import")
+                plan.intents.append(self._intent(
+                    action="component.import",
+                    domain="component",
+                    object_id=f"component:{fact['index']}:{Path(fact['source_docx']).stem}",
+                    source_ids=[fact["anchor"]] if fact["anchor"] else [],
+                    anchor=fact["position"] if fact["position"] in {"before", "after"} else "inside",
+                    effects=ExpectedEffects(
+                        paragraph_delta=int(package.get("paragraph_count", 0)),
+                        table_delta=int(package.get("table_count", 0)),
+                        section_delta=embedded_section_count,
+                        bookmark_delta=len(component_inventory.bookmarks) + 1,
+                        field_delta=field_delta,
+                        relationship_delta=relationship_count,
+                        media_invariant=int(package.get("image_relationship_count", 0)) == 0,
+                        relationship_changes=["component_import"],
+                    ),
+                    risk="medium",
+                    reason="Import an explicitly configured reusable DOCX page component without rewriting its business text.",
+                    value={
+                        **fact["config"], "source_docx": fact["source_docx"],
+                        "component_source_sha256": package.get("source_sha256", ""),
+                    },
+                    target_node_id=fact["node_id"],
+                ))
+                continue
             plan.intents.append(self._intent(
                 action="metadata.set_core",
                 domain="metadata",
@@ -707,22 +1140,34 @@ class HeaderFooterPlugin(BasePlugin):
         # This plugin validates/declares capabilities and only writes when an
         # explicit page-number pattern is configured.
         plan = FeaturePlan(self.name, required_capabilities=set(self.capabilities))
-        pattern = context.config.header_footer.get("page_number_pattern")
-        if pattern:
-            field_types = {
-                field_type: max(1, int(context.inventory.counts.get("sections", 1)))
-                for field_type in ("PAGE", "NUMPAGES", "SECTIONPAGES", "STYLEREF")
-                if f"{{{field_type}}}" in str(pattern)
-            }
-            plan.intents.append(self._intent(
-                action="header_footer.set_page_fields",
-                domain="header_footer",
-                object_id="document",
-                source_ids=[],
-                effects=ExpectedEffects(field_delta=field_types, visible_field_result_change_allowed=True, generated_text_classification="header_footer"),
-                reason="Apply an explicitly configured page-number field pattern.",
-                value={"pattern": str(pattern)},
-            ))
+        settings = dict(context.config.header_footer)
+        legacy_pattern = settings.get("page_number_pattern")
+        if legacy_pattern and not settings.get("patterns"):
+            settings["patterns"] = {"footer": {"default": str(legacy_pattern)}}
+        # The compiler imports template-owned header/footer package parts before
+        # executing operations.  Keep an intent even when there is no explicit
+        # content override so that relationship/media changes remain declared
+        # and auditable instead of happening outside the plan.
+        section_count = max(1, int(context.inventory.counts.get("sections", 1)))
+        field_types = {
+            field_type: count * section_count
+            for field_type, count in _header_footer_token_counts(settings).items()
+        }
+        plan.intents.append(self._intent(
+            action="header_footer.set_page_fields",
+            domain="header_footer",
+            object_id="document",
+            source_ids=[],
+            effects=ExpectedEffects(
+                field_delta=field_types,
+                visible_field_result_change_allowed=bool(field_types or settings.get("patterns")),
+                generated_text_classification="header_footer",
+                media_invariant=False,
+                relationship_changes=["header_footer"],
+            ),
+            reason="Declare template header/footer authority and apply any explicit content or section-link policies after template import.",
+            value=settings,
+        ))
         return plan
 
 
@@ -748,7 +1193,7 @@ class ListFormattingPlugin(BasePlugin):
                 source_ids=[fact["source_id"]],
                 effects=ExpectedEffects(numbering_changes=[fact["role"]]),
                 reason="Use native Word list numbering for a resolved list semantic role.",
-                value={"role": fact["role"]},
+                value={"role": fact["role"], "fallback": context.config.list_formatting.get("fallback", {})},
                 target_node_id=fact["node_id"],
             ))
         return plan
@@ -820,21 +1265,34 @@ class AppendixPlugin(BasePlugin):
     def analyze(self, context: RefinementContext) -> FeatureFindings:
         facts = []
         for node in context.document_tree.nodes.values():
-            if node.semantic_role.startswith("appendix") or re.match(r"^\s*附录\s*[A-Z]", node.text):
+            is_appendix_heading = (
+                node.semantic_role == "appendix.heading"
+                or (node.node_type == "heading" and node.semantic_role.startswith("appendix"))
+                or bool(re.match(r"^\s*附录\s*[A-Z]", node.text))
+            )
+            if is_appendix_heading and node.source_refs:
                 facts.append({"node_id": node.node_id, "source_id": source_id_of(node.source_refs[0]), "object_id": context.object_registry.by_node.get(node.node_id, ""), "level": int(node.metadata.get("level", 1))})
         return FeatureFindings(self.name, facts=facts)
 
     def plan(self, context: RefinementContext, findings: FeatureFindings) -> FeaturePlan:
-        plan = FeaturePlan(self.name, required_capabilities=set(self.capabilities), required_semantic_roles={"appendix.heading"} if findings.facts else set())
+        style_role = str(context.config.appendix.get("style_role", "appendix.heading"))
+        plan = FeaturePlan(self.name, required_capabilities=set(self.capabilities), required_semantic_roles={style_role} if findings.facts else set())
         for fact in findings.facts:
             plan.intents.append(self._intent(
                 action="appendix.format_heading",
                 domain="appendix",
                 object_id=fact["object_id"],
                 source_ids=[fact["source_id"]],
-                effects=ExpectedEffects(style_changes=["appendix.heading"], numbering_changes=["appendix.alpha_decimal"]),
+                effects=ExpectedEffects(style_changes=[style_role], numbering_changes=["appendix.alpha_decimal"]),
                 reason="Apply appendix pagination and independent alpha-decimal numbering.",
-                value={"page_break_before": bool(context.config.appendix.get("page_break_before", True)), "include_in_toc": bool(context.config.appendix.get("include_in_toc", True)), "level": fact["level"], "scheme": context.config.heading_numbering.get("appendix_scheme", "alpha_decimal")},
+                value={
+                    "semantic_role": style_role,
+                    "page_break_before": bool(context.config.appendix.get("page_break_before", True)),
+                    "include_in_toc": bool(context.config.appendix.get("include_in_toc", True)),
+                    "level": fact["level"],
+                    "scheme": context.config.heading_numbering.get("appendix_scheme", "alpha_decimal"),
+                    "fallback_numbering": context.config.appendix.get("fallback_numbering", {}),
+                },
                 target_node_id=fact["node_id"],
             ))
         return plan
@@ -853,16 +1311,21 @@ class BibliographyPlugin(BasePlugin):
         return FeatureFindings(self.name, facts=facts)
 
     def plan(self, context: RefinementContext, findings: FeatureFindings) -> FeaturePlan:
-        plan = FeaturePlan(self.name, required_capabilities=set(self.capabilities), required_semantic_roles={"bibliography.entry"} if findings.facts else set())
+        style_role = str(context.config.bibliography.get("style_role", "bibliography.entry"))
+        plan = FeaturePlan(self.name, required_capabilities=set(self.capabilities), required_semantic_roles={style_role} if findings.facts else set())
         for fact in findings.facts:
             plan.intents.append(self._intent(
                 action="bibliography.format_entry",
                 domain="bibliography",
                 object_id="",
                 source_ids=[fact["source_id"]],
-                effects=ExpectedEffects(style_changes=["bibliography.entry"]),
+                effects=ExpectedEffects(style_changes=[style_role]),
                 reason="Apply safe bibliography styling without reordering ambiguous fields.",
-                value={"hanging_indent_inches": 0.25, "style": context.config.bibliography.get("style", "preserve")},
+                value={
+                    "semantic_role": style_role,
+                    "hanging_indent_inches": float(context.config.bibliography.get("hanging_indent_inches", 0.25)),
+                    "style": context.config.bibliography.get("style", "preserve"),
+                },
                 target_node_id=fact["node_id"],
             ))
         return plan
@@ -885,6 +1348,7 @@ DEFAULT_PLUGIN_TYPES: tuple[type[RefinementPlugin], ...] = (
     FootnoteEndnotePlugin,
     AppendixPlugin,
     BibliographyPlugin,
+    TechnicalContentPlugin,
     TypographyPlugin,
 )
 
@@ -893,6 +1357,25 @@ def default_plugins() -> list[RefinementPlugin]:
     from .micro_typography.plugin import MicroTypographyPlugin
 
     return [plugin_type() for plugin_type in DEFAULT_PLUGIN_TYPES] + [MicroTypographyPlugin()]
+
+
+def _policy_review(
+    plugin: BasePlugin,
+    action: str,
+    code: str,
+    message: str,
+    *,
+    source_ids: Iterable[str] = (),
+    object_id: str = "",
+    details: dict[str, Any] | None = None,
+) -> ReviewItem | None:
+    if action == "preserve":
+        return None
+    return plugin._review(
+        code, message, source_ids=source_ids, object_id=object_id,
+        severity="error" if action == "block" else "review",
+        blocking=action == "block", details=details,
+    )
 
 
 def _reference_kind(label: str) -> str:
@@ -919,3 +1402,62 @@ def _pattern_kind(prefix: str) -> str:
 
 def _number(value: str) -> str:
     return re.sub(r"\s+", "", value).replace("．", ".").upper()
+
+
+def _source_order(value: str) -> int:
+    match = re.fullmatch(r"src_(\d+)", str(value))
+    return int(match.group(1)) if match else -1
+
+
+def _caption_will_own_bookmark(context: RefinementContext, node: Any) -> bool:
+    if (
+        node.node_type != "caption"
+        or not context.config.plugin_enabled("caption")
+        or not context.config.caption.get("upgrade_manual", True)
+        or not node.source_refs
+    ):
+        return False
+    match = _CAPTION.match(node.text)
+    if match and _reference_kind(match.group("label")) == "formula" and context.config.formula.get("numbering", "chapter") == "preserve":
+        return False
+    target = context.object_registry.for_node(str(node.metadata.get("target_node_id", "")))
+    source_id = source_id_of(node.source_refs[0])
+    raw = context.raw_for_source(source_id)
+    if match is None or target is None or (raw and raw.content_features.get("has_field")):
+        return False
+    paragraph_map = context.paragraph_map(source_id)
+    if paragraph_map is None:
+        return True
+    start, end = match.span("number")
+    return not any(run.risk_flags for run in paragraph_map.slices_for(TextSpan(start, end)))
+
+
+def _caption_field_components(profile: dict[str, Any], sequence: str, cached_result: str) -> list[dict[str, str]]:
+    number_format = str(profile.get("number_format", "ARABIC"))
+    mode = str(profile.get("mode", "sequence"))
+    separator = str(profile.get("separator", "-"))
+    chapter_level = max(1, min(9, int(profile.get("chapter_level", 1))))
+    match = re.fullmatch(r"(?P<chapter>[A-Za-z]?\d+)(?P<separator>[-.．])(?P<item>\d+)", cached_result)
+    if mode == "chapter" and match:
+        visible_separator = separator or match.group("separator")
+        return [
+            {"instruction": f"STYLEREF {chapter_level} \\s", "cached_result": match.group("chapter")},
+            {"text": visible_separator},
+            {"instruction": f"SEQ {sequence} \\s {chapter_level} \\* {number_format}", "cached_result": match.group("item")},
+        ]
+    return [{"instruction": f"SEQ {sequence} \\* {number_format}", "cached_result": cached_result}]
+
+
+def _header_footer_token_counts(value: dict[str, Any]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    payloads = [value.get("patterns", {})]
+    payloads.extend(item.get("patterns", {}) for item in value.get("section_overrides", []) if isinstance(item, dict))
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            continue
+        for story in payload.values():
+            patterns = story.values() if isinstance(story, dict) else (story,)
+            for pattern in patterns:
+                for field_type in re.findall(r"\{(PAGE|NUMPAGES|SECTIONPAGES|STYLEREF)(?::[^{}]+)?\}", str(pattern)):
+                    counts[field_type] = counts.get(field_type, 0) + 1
+    return counts

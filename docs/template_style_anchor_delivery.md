@@ -35,7 +35,7 @@ python -m document_engine.cli.main process `
   --template-type template-uid `
   --template-repository template_repository `
   --output output `
-  --recognition-mode rules
+  --recognition-mode rules-only
 ```
 
 ## Python API

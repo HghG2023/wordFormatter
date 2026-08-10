@@ -15,10 +15,12 @@ def default_micro_typography_config() -> Dict[str, Any]:
         "render_validation": "auto",
         "emit_language_report": True,
         "emit_cleanup_report": True,
+        "format_protected_token_types": [],
         "table_defaults": {
             # Safe, template-first defaults: normalize table geometry without
             # imposing a generic style, font family, language, or text cleanup.
             "enabled": True,
+            "preset": "company",
             "apply_to": "all",
             "style_name": None,
             "header_rows": "auto",
@@ -38,6 +40,7 @@ def default_micro_typography_config() -> Dict[str, Any]:
             "cell_margins_twips": {"top": 60, "bottom": 60, "left": 80, "right": 80},
             "row_break_policy": "auto",
             "long_row_character_threshold": 320,
+            "border_preset": "preserve",
             "header": {
                 "bold": True,
                 "bold_once": True,

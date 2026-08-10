@@ -64,6 +64,7 @@ class TableProfileOperationHandler:
             changed = _apply_style_name(table, profile.get("style_name"))
             header_selection = header_row_selection(table, profile)
             headers = int(header_selection["count"])
+            changed += _apply_border_preset(table, str(profile.get("border_preset", "preserve")), headers)
             changed += _set_repeating_header_rows(table, headers if profile.get("repeat_header", True) else 0)
             changed += _apply_row_break_policy(table, profile, headers)
             cell_count = 0
@@ -212,6 +213,44 @@ def _set_repeating_header_rows(table: Any, count: int) -> int:
             for child in existing:
                 tr_pr.remove(child)
                 changed += 1
+    return changed
+
+
+def _apply_border_preset(table: Any, preset: str, header_rows: int) -> int:
+    if preset in {"", "preserve", "company", "academic"}:
+        return 0
+    if preset not in {"three_line", "grid", "none"}:
+        raise ValueError(f"Unsupported table border preset: {preset}")
+    tbl_pr = table._tbl.tblPr
+    borders = _child(tbl_pr, "tblBorders")
+    changed = 0
+    if preset == "grid":
+        values = {side: ("single", 4) for side in ("top", "left", "bottom", "right", "insideH", "insideV")}
+    elif preset == "none":
+        values = {side: ("nil", 0) for side in ("top", "left", "bottom", "right", "insideH", "insideV")}
+    else:
+        values = {
+            "top": ("single", 12), "bottom": ("single", 12),
+            "left": ("nil", 0), "right": ("nil", 0),
+            "insideH": ("nil", 0), "insideV": ("nil", 0),
+        }
+    for side, (style, size) in values.items():
+        border = _child(borders, side)
+        changed += _set_attr(border, "val", style)
+        changed += _set_attr(border, "sz", size)
+        changed += _set_attr(border, "color", "auto")
+    if preset == "three_line" and header_rows:
+        seen: set[Any] = set()
+        for row in table.rows[:header_rows]:
+            for cell in row.cells:
+                if cell._tc in seen:
+                    continue
+                seen.add(cell._tc)
+                tc_borders = _child(cell._tc.get_or_add_tcPr(), "tcBorders")
+                bottom = _child(tc_borders, "bottom")
+                changed += _set_attr(bottom, "val", "single")
+                changed += _set_attr(bottom, "sz", 6)
+                changed += _set_attr(bottom, "color", "auto")
     return changed
 
 

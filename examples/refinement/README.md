@@ -1,42 +1,47 @@
-# Refinement example
+# Refinement 配置示例
 
-`company-report.yaml` enables the complete policy surface while choosing the portable update-on-open fallback. Start with a dry run:
+本目录只保存可复用配置，不保存某次运行生成的计划、报告或 DOCX。
+
+## 配置文件
+
+- `company-report.yaml`：启用大部分 refinement 功能的公司报告示例，适合先执行 `dry-run`。
+- `full-micro-architecture.yaml`：完整的模板优先配置参考，覆盖目录 1–9 级、编号、题注、交叉引用、表格/图片预设、分节、页面、页眉页脚、列表/附录和技术内容。
+- `table-unified.yaml`：只关注统一表格微排版的保守配置。
+
+文档相关的组件路径和插入锚点不能跨文档通用，应在审查目标文档的 dry-run 清单后补充。
+
+## 先生成计划
 
 ```powershell
-python -m document_engine.cli.main process `
-  --input examples/enterprise/input.docx `
-  --template examples/enterprise/template_package `
+wordformatter process `
+  --input examples\enterprise\input.docx `
+  --template examples\enterprise\template_package `
   --template-type docx-bundle `
-  --output output/refinement-dry-run `
+  --output output `
   --recognition-mode rules-only `
-  --provider rule-only `
-  --refinement-profile examples/refinement/company-report.yaml `
+  --refinement-profile examples\refinement\full-micro-architecture.yaml `
   --refinement-mode dry-run `
-  --review-report output/refinement-review.html
+  --review-report output\refinement-review.html
 ```
 
-Inspect `document_refinement_plan.json`, `refinement_validation_report.json`, `review_items.json`, and the HTML review report. Remove `--refinement-mode dry-run` to apply after review. Add `--field-update-backend word-com --require-fresh-fields --render-pdf` only on a validated Word runner.
+核对运行工作区中的 `document_refinement_plan.json`、`refinement_validation_report.json`、`review_items.json` 和 HTML 复核报告。确认后把 `--refinement-mode` 改为 `apply`。
 
-Redacted representative artifacts are included as `example-dry-run-result.json`, `example-review-items.json`, and `example-review-report.html`. IDs, hashes, paths, timings, and review counts in a real run are generated from its source and environment.
-
-## Unified table profile
-
-`table-unified.yaml` is the template-first table profile. It preserves table style, fonts, font size, and existing widths; limits automatic headers to contiguous top rows (two maximum), applies header bold once per table with a 48-character cell guard, enables repeated validated headers, `auto` row splitting, content-aware horizontal alignment, vertical centering, paragraph normalization, and cell margins; and leaves table-scoped text cleanup disabled. Other enhancement plugins are not enabled by this profile.
+## 表格保守配置
 
 ```powershell
-python -m document_engine.cli.main process `
-  --input path\to\input.docx `
-  --template templates\enterprise-tamplate\enterprise_tamplate.docx `
+wordformatter process `
+  --input input.docx `
+  --template template.docx `
   --template-type docx-template `
   --output output `
   --recognition-mode rules-only `
-  --provider rule-only `
   --strict `
   --refinement-enabled `
   --refinement-mode apply `
-  --micro-typography `
   --micro-typography-profile examples\refinement\table-unified.yaml `
   --safety-level conservative
 ```
 
-The profile never overrides integrity gates. On the repaired 2026-07-29 complex PDR run all 107 table operations succeeded, every table recorded one header-bold pass, package/media integrity passed, and `styled.docx` was published with `review_required`.
+该配置保留模板/源表格样式、字体、字号和列宽；只识别顶部连续表头，限制表头行数，并以单次幂等操作处理表头加粗、重复表头、跨页、对齐、段落和单元格边距。表格文本清理默认关闭。
+
+完整字段和优先级见 [Refinement 配置](../../docs/configuration/refinement.md) 与 [微排版配置](../../docs/configuration/micro_typography_profiles.md)。

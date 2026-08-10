@@ -1,6 +1,6 @@
 # Micro-typography profiles
 
-Phase 2 extends `RefinementConfig` with a strict `micro_typography` section. Unknown top-level keys fail when strict mode is active.
+`RefinementConfig` contains a strict `micro_typography` section. Unknown keys fail when strict mode is active.
 
 ## Precedence
 
@@ -30,7 +30,7 @@ Later layers override only the properties they declare; every winning property r
 
 | Key | Values / default |
 | --- | --- |
-| `enabled` | `false` for backward compatibility |
+| `enabled` | standalone profile default: `false`; opted-in refinement default layer: `true` in conservative table-only mode |
 | `mode` | `apply`, `dry_run`, `audit_only`; default `apply` |
 | `safety_level` | `conservative`, `standard`, `strict`; default `conservative` |
 | `preserve_business_content` | `true` |
@@ -43,12 +43,10 @@ Later layers override only the properties they declare; every winning property r
 | `rules` / `overrides` | deterministic selectors and object overrides |
 | `table_defaults` | template-first table geometry, validated top header, one-pass bold, header-repeat, row-break, alignment, paragraph and cell-margin policy; enabled when the outer micro-typography feature is enabled |
 
-The conservative text example is [company_report_conservative.yaml](../../examples/micro_typography/company_report_conservative.yaml). The historical 2026-07-28 PDR override is [pdr_existing_typography_local_rebuild.yaml](../../examples/micro_typography/pdr_existing_typography_local_rebuild.yaml). The explicit table configuration is [table-unified.yaml](../../examples/refinement/table-unified.yaml); it mirrors the safe template-first defaults and can override them deliberately.
+The complete outer refinement example is [full-micro-architecture.yaml](../../examples/refinement/full-micro-architecture.yaml). The explicit conservative table configuration is [table-unified.yaml](../../examples/refinement/table-unified.yaml); it mirrors the template-first table defaults and can override them deliberately.
 
-## Current real-document status
-
-On 2026-07-29 the repaired formal PDR run published `styled.docx`. All 107 real `micro.apply_table_profile` operations succeeded: 92 tables used one header row and 15 used two; every table recorded exactly one header-bold pass, with zero invalid-position or failed operations. Package, media, relationship, text, and template gates passed. The older rollback results remain historical evidence in the dated reports, not current blockers.
+Generated inventories, plans, performance snapshots and validation reports belong in the run workspace under `output/`; they are not profile inputs and are not maintained in the source tree.
 
 ## Version migration
 
-Legacy phase-1 profiles load unchanged because `micro_typography.enabled` defaults to false. Enabling phase 2 activates its template-first table policy, but text cleanup and all unrelated micro-typography policies still remain disabled unless selected. Phase 2 disables the older regex-only typography writer for overlapping whitespace fixes while preserving the rest of phase 1.
+Standalone callers that provide no refinement layer resolve to `refinement.enabled: false`. Once refinement is explicitly enabled, its safe default layer activates template-first table and image handling plus conservative micro-typography planning; text cleanup and unrelated feature plugins remain disabled unless selected. Overlapping whitespace changes are owned by the micro-typography planner so that two writers do not modify the same text span.

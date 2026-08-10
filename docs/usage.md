@@ -1,101 +1,152 @@
-# Usage
+# CLI 与工作流
 
-## 使用本机 Python
-
-项目不要求虚拟环境。当前验证命令使用本机 `D:\Anaconda\python.exe`：
+安装项目后使用 `wordformatter`。源码运行的等价入口是 `python -m document_engine.cli.main`。
 
 ```powershell
-cd D:\project\WF\wordFormatter
-$env:PYTHONPATH='src'
-D:\Anaconda\python.exe -m pytest -q
+python -m pip install -e .
+wordformatter --help
 ```
 
-## 零配置规则模式
+## 命令总览
 
-未选择 Provider 时默认运行 `rules-only`：
+| 命令 | 作用 | 是否修改源文件 |
+| --- | --- | --- |
+| `process` | 创建运行工作区，完成识别、编译和质量门禁 | 否 |
+| `prepare` | 创建可回放的外部决策工作区 | 否 |
+| `compile` | 使用准备好的工作区和决策响应编译 | 否 |
+| `build-template` | 扫描模板 DOCX 并缓存样式锚点 | 否 |
+| `validate-template` | 校验 profile 与真实 DOCX 样式绑定 | 否 |
+| `inspect-docx` | 只读检查 DOCX 包与原生对象 | 否 |
+
+参数以 `wordformatter <command> --help` 为最终依据。
+
+## process
+
+最小规则模式：
 
 ```powershell
-D:\Anaconda\python.exe -m document_engine.cli.main process `
-  --input examples\enterprise\input.docx `
-  --template examples\enterprise\template_package `
+wordformatter process `
+  --input input.docx `
+  --template path\to\template-package `
   --template-type docx-bundle `
-  --output output
+  --output output `
+  --recognition-mode rules-only
 ```
 
-## 统一表格细节增强
+`--template-type` 支持：
 
-公司模板和默认统一表格配置的正式命令示例：
+- `auto`：由路径和内容自动判断。
+- `docx-template`：单个格式化 DOCX。
+- `docx-bundle`：包含 `template.docx` 和 `template_profile.json` 的目录。
+- `json-profile`：JSON profile；验证真实样式时还需要目标 DOCX。
+- `template-uid`：由 `build-template` 注册到本地模板仓库的 UID。
+
+`process --output` 是输出根目录，引擎会为每次运行创建单独工作区。主要结果包括 `run_result.json`、`styled.docx`、决策与渲染计划、质量报告、完整性报告和审计日志。
+
+### Refinement 参数
+
+```text
+--refinement-enabled / --no-refinement-enabled
+--refinement-profile <yaml-or-json>
+--refinement-mode apply|dry-run|audit-only
+--micro-typography / --no-micro-typography
+--micro-typography-profile <yaml-or-json>
+--cleanup-whitespace / --no-cleanup-whitespace
+--cleanup-blank-paragraphs / --no-cleanup-blank-paragraphs
+--safety-level conservative|standard|strict
+--render-validation auto|word|libreoffice|none
+--field-update-backend auto|word-com|libreoffice|update-on-open|none
+--require-fresh-fields / --no-require-fresh-fields
+--render-pdf / --no-render-pdf
+```
+
+`dry-run` 生成清单、计划和复核报告，不生成修改后的 DOCX；`audit-only` 只输出发现，不注册修改意图。正式执行前应先使用这两种模式核对配置和源锚点。
+
+完整配置示例：
 
 ```powershell
-D:\Anaconda\python.exe -m document_engine.cli.main process `
-  --input C:\path\to\input.docx `
-  --template templates\enterprise-tamplate\enterprise_tamplate.docx `
-  --template-type docx-template `
+wordformatter process `
+  --input input.docx `
+  --template path\to\template-package `
+  --template-type docx-bundle `
   --output output `
   --recognition-mode rules-only `
-  --provider rule-only `
-  --strict `
-  --refinement-enabled `
-  --refinement-mode apply `
-  --micro-typography `
-  --micro-typography-profile examples\refinement\table-unified.yaml `
-  --safety-level conservative
+  --refinement-profile examples\refinement\full-micro-architecture.yaml `
+  --refinement-mode dry-run `
+  --review-report output\refinement-review.html
 ```
 
-默认 refinement 只启用表格和图片处理。表格配置遵循模板优先：保留模板/源样式、字体、字号和列宽，只在顶部连续 1–2 行识别表头并由表格处理器集中加粗一次，自动重复已验证表头，按 `auto` 决定行跨页，使用内容感知水平对齐和垂直居中，不执行文本清理。超过 48 字的表头单元格默认不加粗，以限制重排。图片保持纵横比，最大宽度 6.0 英寸，浮动状态保留，低于 150 DPI 只提示复核。其他增强必须显式启用，不设置默认配置。
+模板样式始终优先。配置中的字体、字号、缩进、编号等详细样式只在模板缺少对应语义样式或编号定义时作为显式降级层使用。
 
-无法识别尺寸的 EMF/WMF 等媒体会保留原文件和关系，只把度量标记为未知。真实 PDR 已完成正式流程并发布 `styled.docx`；不要通过手工修改输入、模板或程序输出绕过审计和门禁。
+## prepare 与 compile
 
-## 阿里云百炼
-
-密钥只放在当前进程环境中。设置 `dashscope` 后，CLI 自动推导 `hybrid-permissive`：
+外部系统决策时，先创建空工作区：
 
 ```powershell
-$env:DASHSCOPE_API_KEY='<在本机设置>'
-$env:WORDFORMATTER_AI_PROVIDER='dashscope'
-
-D:\Anaconda\python.exe -m document_engine.cli.main process `
-  --input examples\enterprise\input.docx `
-  --template examples\enterprise\template_package `
-  --template-type docx-bundle `
-  --output output
-```
-
-也可以不设置 `WORDFORMATTER_AI_PROVIDER`，在命令中增加 `--provider dashscope`。默认模型为 `qwen-plus`；需要覆盖时设置：
-
-```powershell
-$env:DASHSCOPE_MODEL='<已开通的模型>'
-$env:DASHSCOPE_BASE_URL='https://Workspace兼容接口/compatible-mode/v1'
-```
-
-首次接入建议保留默认 `hybrid-permissive`。首次识别完成后，系统会统一比较全文标题，只把异常标题回送 AI，并限制为保持、降到更深层级或降为正文；AI 不能升级标题。若无可用 AI Provider，异常标题会保留当前角色并进入 `heading_hierarchy_report.json` 和人工复核。如需 AI 失败即阻断，显式增加 `--recognition-mode hybrid-strict --strict`。
-
-## 其他 OpenAI 兼容服务
-
-```powershell
-$env:WORDFORMATTER_AI_PROVIDER='openai-compatible'
-$env:WORDFORMATTER_AI_API_KEY='<在本机设置>'
-$env:WORDFORMATTER_AI_MODEL='<模型名>'
-$env:WORDFORMATTER_AI_BASE_URL='https://服务地址/v1'
-```
-
-`openai-compatible` 默认调用 Chat Completions JSON Object。非敏感高级参数仍可通过 `--provider-config config.json` 覆盖：`model`、`base_url`、`api_key_env`、`api_style`、`structured_output`、`timeout`、`max_retries`、`batch_size`、`max_response_bytes`。配置文件中的实际 API Key、token、secret 或 password 会被拒绝。
-
-## 外部决策回放
-
-```powershell
-D:\Anaconda\python.exe -m document_engine.cli.main prepare `
-  --input examples\enterprise\input.docx `
-  --template examples\enterprise\template_package `
+wordformatter prepare `
+  --input input.docx `
+  --template path\to\template-package `
   --template-type docx-bundle `
   --output output\external-job `
   --recognition-mode external-file
+```
 
-D:\Anaconda\python.exe -m document_engine.cli.main compile `
+外部系统读取 `decision_request.json`，生成与 request hash 绑定的 `decision_response.json`，然后执行：
+
+```powershell
+wordformatter compile `
   --workspace output\external-job `
   --decision-response output\external-job\decision_response.json
 ```
 
-## Agent Skill 预留接口
+`compile` 会验证输入 SHA-256、配置、模板快照和决策 hash，因此同一工作区可审计回放，不能在两个阶段之间替换输入。
 
-`AgentSkillDecisionProvider` 使用 `wordformatter-agent-skill-v1` 调用信封封装 `StructureDecisionRequest`，并强制校验返回的 `StructureDecisionResponse`。该入口当前未注册到 CLI，且库调用构造时 `enabled=False`，因此不会被当前任务误用。未来接入具体 Agent 平台时只实现信封传输，不修改 RawDocument、Resolver、DocumentTree 或渲染主链路。
+## 模板管理
+
+建立样式锚点：
+
+```powershell
+wordformatter build-template `
+  --template template.docx `
+  --repository template_repository `
+  --required-semantic-ids document_title,heading.1,heading.2,paragraph.body
+```
+
+验证模板包：
+
+```powershell
+wordformatter validate-template `
+  --template path\to\template-package `
+  --template-type docx-bundle
+```
+
+JSON profile 本身不包含真实 Word 样式事实，验证时需要额外传入 `--input-docx`。
+
+## DOCX 只读检查
+
+```powershell
+wordformatter inspect-docx --input input.docx --output output\inventory.json
+```
+
+不提供 `--output` 时，清单只输出到标准输出。
+
+## Provider
+
+规则模式使用 `--recognition-mode rules-only`，不调用外部服务。AI Provider 可选：
+
+- `openai`：使用 `OPENAI_API_KEY`。
+- `dashscope`：使用 `DASHSCOPE_API_KEY`，模型和地址可由 `DASHSCOPE_MODEL`、`DASHSCOPE_BASE_URL` 覆盖。
+- `openai-compatible`：使用 `WORDFORMATTER_AI_API_KEY`、`WORDFORMATTER_AI_MODEL`、`WORDFORMATTER_AI_BASE_URL`。
+
+`--provider-config` 只接受受支持的非敏感 JSON 字段。包含实际 API key、token、secret 或 password 的配置会被拒绝。
+
+## 退出码与自动化判断
+
+| 状态 | 退出码 | 含义 |
+| --- | ---: | --- |
+| `passed` / `prepared` | 0 | 成功或准备完成 |
+| `review_required` | 3 | 已生成结果，但需要人工复核 |
+| `blocked` | 4 | 阻断性门禁失败 |
+| `failed` | 1 | 普通执行失败 |
+
+自动化系统应优先读取 `run_result.json` 中的 `status`、`output_docx` 和 `error`，并保存同一工作区内的审计及质量报告。

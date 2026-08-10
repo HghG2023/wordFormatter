@@ -6,6 +6,11 @@ from typing import Any, Iterable
 from .contracts import RefinementIntent
 
 
+_NON_COMPOSABLE_TEXT_WRITERS = {
+    "cleanup.replace_text_span_exact", "replace_text_span_exact",
+}
+
+
 def detect_intent_conflicts(intents: Iterable[RefinementIntent]) -> list[dict[str, Any]]:
     """Detect multi-writer span/object conflicts in O(n log n) per source."""
 
@@ -31,7 +36,14 @@ def detect_intent_conflicts(intents: Iterable[RefinementIntent]) -> list[dict[st
         active: RefinementIntent | None = None
         for item in ranged:
             if active is not None and active.text_span.overlaps(item.text_span):
-                composable = bool(active.preconditions.get("composable") and item.preconditions.get("composable"))
+                composable = bool(
+                    active.preconditions.get("composable")
+                    and item.preconditions.get("composable")
+                    and not (
+                        active.action == item.action
+                        and active.action in _NON_COMPOSABLE_TEXT_WRITERS
+                    )
+                )
                 if not composable:
                     issues.append({
                         "code": "text_span_multi_writer",

@@ -17,7 +17,7 @@ def test_docx_end_to_end_pipeline(tmp_path):
     doc.save(input_docx)
 
     output_dir = tmp_path / "result"
-    result = process_one(input_docx, "examples/templates/default_template_profile.json", output_dir, mode="inplace", recognition_mode="rules")
+    result = process_one(input_docx, "examples/templates/default/template_profile.json", output_dir, mode="inplace", recognition_mode="rules")
 
     assert result["status"] in {"completed", "completed_with_warnings"}
     run_dir = Path(result["run_dir"])
@@ -36,8 +36,8 @@ def test_timestamped_output_directories_do_not_overwrite(tmp_path):
     doc.save(input_docx)
 
     output_dir = tmp_path / "runs"
-    first = process_one(input_docx, "examples/templates/default_template_profile.json", output_dir, mode="inplace", recognition_mode="rules")
-    second = process_one(input_docx, "examples/templates/default_template_profile.json", output_dir, mode="inplace", recognition_mode="rules")
+    first = process_one(input_docx, "examples/templates/default/template_profile.json", output_dir, mode="inplace", recognition_mode="rules")
+    second = process_one(input_docx, "examples/templates/default/template_profile.json", output_dir, mode="inplace", recognition_mode="rules")
 
     assert first["run_dir"] != second["run_dir"]
     assert Path(first["run_dir"]).exists()
@@ -56,7 +56,7 @@ def test_explicit_ai_rules_failure_writes_run_result(tmp_path, monkeypatch):
     monkeypatch.setattr("document_engine.recognition.recognizer.classify_with_ai", fail_ai)
     result = process_one(
         input_docx,
-        "examples/templates/default_template_profile.json",
+        "examples/templates/default/template_profile.json",
         tmp_path / "runs",
         mode="inplace",
         recognition_mode="ai_rules",

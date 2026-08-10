@@ -260,15 +260,22 @@ class ExpectedEffects:
     literal_business_text_change_allowed: bool = False
     media_invariant: bool = True
     relationship_invariant: bool = True
+    relationship_changes: list[str] = field(default_factory=list)
     generated_text_classification: str = "none"
     style_changes: list[str] = field(default_factory=list)
     numbering_changes: list[str] = field(default_factory=list)
+    enforcement: str = "budget"
+
+    def __post_init__(self) -> None:
+        if self.enforcement not in {"budget", "exact"}:
+            raise ValueError("Expected effect enforcement must be budget|exact")
 
     def to_dict(self) -> Dict[str, Any]:
         data = asdict(self)
         data["field_delta"] = dict(sorted(self.field_delta.items()))
         data["style_changes"] = sorted(set(self.style_changes))
         data["numbering_changes"] = sorted(set(self.numbering_changes))
+        data["relationship_changes"] = sorted(set(self.relationship_changes))
         return data
 
     @classmethod
@@ -373,6 +380,9 @@ class RefinementPlan:
     required_semantic_roles: list[str] = field(default_factory=list)
     required_capabilities: list[str] = field(default_factory=list)
     generated_artifacts: list[str] = field(default_factory=list)
+    fail_on_unplanned_change: bool = True
+    quality_policy: Dict[str, Any] = field(default_factory=dict)
+    fallback_styles: Dict[str, Any] = field(default_factory=dict)
     intents: list[RefinementIntent] = field(default_factory=list)
     review_items: list[ReviewItem] = field(default_factory=list)
     status: str = "planned"
@@ -392,6 +402,9 @@ class RefinementPlan:
             "required_semantic_roles": sorted(set(self.required_semantic_roles)),
             "required_capabilities": sorted(set(self.required_capabilities)),
             "generated_artifacts": sorted(set(self.generated_artifacts)),
+            "fail_on_unplanned_change": self.fail_on_unplanned_change,
+            "quality_policy": dict(sorted(self.quality_policy.items())),
+            "fallback_styles": {key: self.fallback_styles[key] for key in sorted(self.fallback_styles)},
             "intents": [item.to_dict() for item in sorted(self.intents, key=lambda item: item.intent_id)],
             "review_items": [item.to_dict() for item in sorted(self.review_items, key=lambda item: item.review_id)],
             "status": self.status,
@@ -438,4 +451,5 @@ def aggregate_expected_effects(intents: Iterable[RefinementIntent]) -> ExpectedE
         result.relationship_invariant &= effect.relationship_invariant
         result.style_changes.extend(effect.style_changes)
         result.numbering_changes.extend(effect.numbering_changes)
+        result.relationship_changes.extend(effect.relationship_changes)
     return result

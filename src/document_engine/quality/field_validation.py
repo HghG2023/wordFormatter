@@ -20,12 +20,12 @@ def validate_fields(
     baseline_docx: str | Path | None = None,
 ) -> Dict[str, Any]:
     inventory = build_native_word_inventory(path, source_sha256=plan.source_sha256, tree_hash=plan.tree_hash, template_hash=plan.template_hash, config_hash=plan.config_hash)
-    issues = _field_integrity_issues(path, inventory)
+    issues = _field_integrity_issues(path, inventory, policy=plan.quality_policy)
     if baseline_docx is not None:
         baseline_inventory = build_native_word_inventory(baseline_docx)
         baseline_signatures = {
             _issue_signature(issue)
-            for issue in _field_integrity_issues(baseline_docx, baseline_inventory)
+            for issue in _field_integrity_issues(baseline_docx, baseline_inventory, policy=plan.quality_policy)
         }
         for issue in issues:
             if _issue_signature(issue) in baseline_signatures:
@@ -55,22 +55,28 @@ def validate_fields(
     }
 
 
-def _field_integrity_issues(path: str | Path, inventory) -> list[Dict[str, Any]]:
+def _field_integrity_issues(path: str | Path, inventory, *, policy: Dict[str, Any] | None = None) -> list[Dict[str, Any]]:
+    policy = dict(policy or {})
+
+    def issue(code: str, gate: str, **details: Any) -> Dict[str, Any]:
+        blocking = bool(policy.get(gate, True))
+        return {"code": code, **details, "severity": "error" if blocking else "review", "blocking": blocking}
+
     issues: list[Dict[str, Any]] = []
     for field in inventory.fields:
         if field.broken:
-            issues.append({"code": "broken_complex_field", "field_id": field.field_id, "severity": "error", "blocking": True})
+            issues.append(issue("broken_complex_field", "fail_on_package_damage", field_id=field.field_id))
         if field.field_type in {"REF", "PAGEREF"}:
             pieces = field.normalized_instruction.split()
             target = pieces[1] if len(pieces) > 1 else ""
             if target and target not in {item.name for item in inventory.bookmarks}:
-                issues.append({"code": "broken_reference_target", "field_id": field.field_id, "target": target, "severity": "error", "blocking": True})
+                issues.append(issue("broken_reference_target", "fail_on_broken_reference", field_id=field.field_id, target=target))
     duplicate_names = _duplicates(item.name for item in inventory.bookmarks)
     duplicate_ids = _duplicates(item.bookmark_id for item in inventory.bookmarks)
     for value in duplicate_names:
-        issues.append({"code": "duplicate_bookmark_name", "name": value, "severity": "error", "blocking": True})
+        issues.append(issue("duplicate_bookmark_name", "fail_on_duplicate_bookmark", name=value))
     for value in duplicate_ids:
-        issues.append({"code": "duplicate_bookmark_id", "bookmark_id": value, "severity": "error", "blocking": True})
+        issues.append(issue("duplicate_bookmark_id", "fail_on_duplicate_bookmark", bookmark_id=value))
     with zipfile.ZipFile(path) as archive:
         error_parts = []
         for part_name in archive.namelist():
@@ -80,7 +86,7 @@ def _field_integrity_issues(path: str | Path, inventory) -> list[Dict[str, Any]]
             if _ERROR_TEXT.search(text):
                 error_parts.append(part_name)
         if error_parts:
-            issues.append({"code": "field_error_result_text", "parts": sorted(error_parts), "severity": "error", "blocking": True})
+            issues.append(issue("field_error_result_text", "fail_on_field_error_text", parts=sorted(error_parts)))
     return issues
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from .profiles import default_micro_typography_config, merge_profiles
+from document_engine.refinement.detail_profiles import default_table_presets
 
 
 _TOP_LEVEL = set(default_micro_typography_config())
@@ -15,7 +16,19 @@ def resolve_micro_typography_config(value: Mapping[str, Any] | None, *, strict: 
     unknown = sorted(set(payload) - _TOP_LEVEL)
     if unknown and strict:
         raise ValueError(f"Unknown micro_typography configuration keys: {unknown}")
-    result = merge_profiles(default_micro_typography_config(), {key: item for key, item in payload.items() if key in _TOP_LEVEL})
+    defaults = default_micro_typography_config()
+    selected = {key: item for key, item in payload.items() if key in _TOP_LEVEL}
+    result = merge_profiles(defaults, selected)
+    table_overlay = selected.get("table_defaults", {})
+    if not isinstance(table_overlay, Mapping):
+        raise ValueError("micro_typography.table_defaults must be an object")
+    preset_name = str(table_overlay.get("preset", defaults["table_defaults"].get("preset", "company")))
+    presets = default_table_presets()
+    if preset_name not in presets and preset_name != "custom":
+        raise ValueError(f"Unknown micro_typography.table_defaults preset: {preset_name}")
+    preset_profile = presets.get(preset_name, {})
+    result["table_defaults"] = merge_profiles(defaults["table_defaults"], preset_profile, table_overlay)
+    result["table_defaults"]["preset"] = preset_name
     result["mode"] = str(result.get("mode", "apply")).replace("-", "_")
     if result["mode"] not in {item.replace("-", "_") for item in _MODES}:
         raise ValueError(f"Unsupported micro_typography.mode: {result['mode']}")
@@ -29,6 +42,9 @@ def resolve_micro_typography_config(value: Mapping[str, Any] | None, *, strict: 
         raise ValueError("micro_typography language/location profiles must be objects")
     if not isinstance(result.get("rules"), list) or not isinstance(result.get("overrides"), list):
         raise ValueError("micro_typography rules/overrides must be lists")
+    protected_types = result.get("format_protected_token_types", [])
+    if not isinstance(protected_types, list) or not all(isinstance(item, str) for item in protected_types):
+        raise ValueError("micro_typography.format_protected_token_types must be a string list")
     _validate_table_defaults(result.get("table_defaults"))
     return result
 
@@ -52,6 +68,8 @@ def _validate_table_defaults(value: Any) -> None:
         raise ValueError("Unsupported table_defaults.vertical_alignment")
     if value.get("row_break_policy") not in {"allow", "avoid", "auto", "preserve"}:
         raise ValueError("Unsupported table_defaults.row_break_policy")
+    if value.get("border_preset", "preserve") not in {"preserve", "company", "academic", "three_line", "grid", "none"}:
+        raise ValueError("Unsupported table_defaults.border_preset")
     font_size = value.get("font_size_pt")
     if font_size is not None and float(font_size) <= 0:
         raise ValueError("table_defaults.font_size_pt must be positive")

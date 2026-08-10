@@ -41,6 +41,12 @@ class RefinementOrchestrator:
             tool_version=__version__,
             template_version=context.template_version,
             execution_environment={"platform": platform.system(), "python": platform.python_version()},
+            fail_on_unplanned_change=context.config.fail_on_unplanned_change,
+            quality_policy=dict(context.config.quality),
+            fallback_styles=(
+                dict(context.config.style_fallbacks.get("styles", {}))
+                if context.config.style_fallbacks.get("enabled", True) else {}
+            ),
             status="disabled" if not context.config.enabled else "planned",
         )
         if not context.config.enabled:
@@ -78,6 +84,8 @@ class RefinementOrchestrator:
             try:
                 findings = plugin.analyze(context)
                 feature_plan = plugin.plan(context, findings)
+                if context.config.mode == "audit_only":
+                    feature_plan.intents.clear()
                 for intent in feature_plan.intents:
                     intent.on_failure = on_failure_for(intent.risk, strict=context.config.strict)
                 feature_plan.review_items.extend(plugin.validate(context, feature_plan))
@@ -132,6 +140,8 @@ class RefinementOrchestrator:
             ))
         if any(item.blocking for item in plan.review_items):
             plan.status = "blocked"
+        elif context.config.mode == "audit_only":
+            plan.status = "audit_only"
         elif plan.review_items:
             plan.status = "review_required"
         return _assign_review_ids(plan)

@@ -27,6 +27,8 @@ class MicroTypographyPlanner:
         if self.config.get("mode") == "audit_only":
             return result
         intents: list[dict[str, Any]] = []
+        table_profile_intents: dict[str, str] = {}
+        formatting_by_target: dict[str, list[str]] = defaultdict(list)
         table_profile = enabled_table_profile(self.config)
         if table_profile:
             seen_tables: set[str] = set()
@@ -34,7 +36,7 @@ class MicroTypographyPlanner:
                 if paragraph.context.container_type != "table_cell" or paragraph.source_id in seen_tables:
                     continue
                 seen_tables.add(paragraph.source_id)
-                intents.append(_intent(
+                table_intent = _intent(
                     action="micro.apply_table_profile",
                     source_id=paragraph.source_id,
                     object_id=paragraph.context.container_id or paragraph.context.object_id,
@@ -52,14 +54,16 @@ class MicroTypographyPlanner:
                     reason="Apply the configured document-wide table, cell, paragraph, header, and pagination profile.",
                     target_node_id=paragraph.context.paragraph_id or "",
                     risk="low",
-                ))
+                )
+                intents.append(table_intent)
+                table_profile_intents[paragraph.source_id] = table_intent["intent_id"]
         for paragraph in analysis.paragraphs:
             target_node_id = paragraph.context.paragraph_id or ""
             for span in paragraph.language_spans:
                 policy = policy_by_span[span.span_id]
                 if _table_profile_covers_policy(paragraph, policy.properties, table_profile):
                     continue
-                if not policy.properties or (span.protected and not _may_format_protected_span(paragraph, span, table_profile)):
+                if not policy.properties or (span.protected and not _may_format_protected_span(paragraph, span, table_profile, self.config)):
                     continue
                 intent = _intent(
                     action="micro.apply_character_profile",
@@ -83,7 +87,11 @@ class MicroTypographyPlanner:
                     target_node_id=target_node_id,
                     risk="low",
                 )
+                table_dependency = table_profile_intents.get(paragraph.source_id)
+                if table_dependency:
+                    intent["depends_on"].append(table_dependency)
                 intents.append(intent)
+                formatting_by_target[_target_key(paragraph.source_id, paragraph.table_address)].append(intent["intent_id"])
         cleanup_by_target: dict[str, list[dict[str, Any]]] = defaultdict(list)
         deletion_intents: list[dict[str, Any]] = []
         for paragraph in analysis.paragraphs:
@@ -114,11 +122,12 @@ class MicroTypographyPlanner:
                             "expected_text_hash": _hash(before), "grapheme_boundary": True,
                             "composable": True, "required_capabilities": ["micro_typography.exact_replace"],
                         },
-                        expected_effects={"literal_business_text_change_allowed": before != after, "paragraph_delta": 0, "media_invariant": True, "relationship_invariant": True},
+                        expected_effects={"literal_business_text_change_allowed": before != after, "paragraph_delta": 0, "media_invariant": True, "relationship_invariant": True, "enforcement": "exact"},
                         reason=f"Apply proven-safe cleanup finding {finding.kind} using exact before/after text.",
                         target_node_id=paragraph.context.paragraph_id or "",
                         risk="low",
                     )
+                    item["depends_on"].extend(formatting_by_target.get(_target_key(paragraph.source_id, finding.table_address), []))
                     cleanup_by_target[_target_key(paragraph.source_id, finding.table_address)].append(item)
                 elif finding.kind in {"spacing_candidate", "redundant_table_cell_empty_paragraph"}:
                     item = _intent(
@@ -129,7 +138,7 @@ class MicroTypographyPlanner:
                         table_address=finding.table_address,
                         value={"finding_id": finding.finding_id, "xml_hash": paragraph.xml_hash, "body_order": paragraph.context.logical_position.get("body_order")},
                         preconditions={"xml_hash": paragraph.xml_hash, "required_capabilities": ["micro_typography.safe_paragraph_delete"]},
-                        expected_effects={"literal_business_text_change_allowed": False, "paragraph_delta": -1, "media_invariant": True, "relationship_invariant": True},
+                        expected_effects={"literal_business_text_change_allowed": False, "paragraph_delta": -1, "media_invariant": True, "relationship_invariant": True, "enforcement": "exact"},
                         reason="Delete only the additional member of a consecutive, plain, structurally unreferenced empty-paragraph run.",
                         target_node_id=paragraph.context.paragraph_id or "",
                         risk="medium",
@@ -146,9 +155,13 @@ class MicroTypographyPlanner:
                 intents.append(item)
         # Body deletions run bottom-to-top so source ids/body positions do not drift.
         previous = ""
+        terminal_dependencies = [item["intent_id"] for item in intents]
         for item in sorted(deletion_intents, key=_deletion_sort_key):
             if previous:
                 item["depends_on"].append(previous)
+            else:
+                item["depends_on"].extend(terminal_dependencies)
+            item["depends_on"] = sorted(set(item["depends_on"]))
             previous = item["intent_id"]
             intents.append(item)
         result.intents = intents
@@ -203,14 +216,22 @@ def _hash(value: str) -> str:
     return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _may_format_protected_span(paragraph: Any, span: Any, table_profile: dict[str, Any] | None) -> bool:
-    if not table_profile or not bool(table_profile.get("format_protected_text", False)):
-        return False
-    if paragraph.context.container_type != "table_cell":
-        return False
-    return not any(
-        reason.startswith("structure:") or reason == "rtl_conservative"
+def _may_format_protected_span(
+    paragraph: Any, span: Any, table_profile: dict[str, Any] | None, config: Mapping[str, Any],
+) -> bool:
+    structurally_safe = not any(
+        reason.startswith("structure:") or reason in {"rtl_conservative", "xml_space_preserve"}
         for reason in span.protection_reasons
+    )
+    if not structurally_safe:
+        return False
+    allowed_tokens = {str(value) for value in config.get("format_protected_token_types", [])}
+    if span.token_type in allowed_tokens:
+        return True
+    return bool(
+        table_profile
+        and table_profile.get("format_protected_text", False)
+        and paragraph.context.container_type == "table_cell"
     )
 
 

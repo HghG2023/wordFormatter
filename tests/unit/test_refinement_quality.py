@@ -7,6 +7,7 @@ from pathlib import Path
 from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.shared import Inches
 
 from document_engine.quality.field_validation import validate_fields
@@ -67,6 +68,17 @@ def test_field_validation_reports_broken_target_and_freshness(tmp_path: Path) ->
     assert report["status"] == "failed"
     assert {"broken_reference_target", "fresh_field_results_required"} <= codes
     assert report["field_counts"] == {"REF": 1}
+
+    review = validate_fields(
+        path,
+        RefinementPlan(
+            source_sha256="sha256:source",
+            quality_policy={"fail_on_broken_reference": False},
+        ),
+        {"freshness": "skipped", "require_fresh_results": False},
+    )
+    assert review["status"] == "review_required"
+    assert review["issues"][0]["blocking"] is False
 
 
 def test_field_validation_downgrades_unchanged_source_issue_to_review(tmp_path: Path) -> None:
@@ -199,3 +211,42 @@ def test_paragraph_tab_stops_are_not_counted_as_business_text(tmp_path: Path) ->
     report = compare_refinement_integrity(source, output, RefinementPlan(source_sha256="sha256:source"))
     assert report["status"] == "passed"
     assert report["literal_text_hash"]["before"] == report["literal_text_hash"]["after"]
+
+
+def test_plan_aware_integrity_detects_same_count_relationship_retarget(tmp_path: Path) -> None:
+    source = tmp_path / "relationship-source.docx"
+    output = tmp_path / "relationship-output.docx"
+    document = Document()
+    paragraph = document.add_paragraph("Link ")
+    relationship_id = paragraph.part.relate_to("https://example.com/a", RT.HYPERLINK, is_external=True)
+    hyperlink = OxmlElement("w:hyperlink")
+    hyperlink.set(qn("r:id"), relationship_id)
+    run = OxmlElement("w:r")
+    text = OxmlElement("w:t")
+    text.text = "example"
+    run.append(text)
+    hyperlink.append(run)
+    paragraph._p.append(hyperlink)
+    document.save(source)
+
+    relationship_part = "word/_rels/document.xml.rels"
+    temporary = tmp_path / "relationship-rewrite.docx"
+    with zipfile.ZipFile(source) as before, zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as after:
+        for info in before.infolist():
+            payload = before.read(info.filename)
+            if info.filename == relationship_part:
+                payload = payload.replace(b"https://example.com/a", b"https://example.com/b")
+            after.writestr(info, payload)
+    temporary.replace(output)
+
+    report = compare_refinement_integrity(source, output, RefinementPlan(source_sha256="sha256:source"))
+
+    assert report["status"] == "failed"
+    assert report["actual_effects"]["relationship_delta"] == 0
+    assert report["relationships"]["unapproved_change_count"] == 2
+    assert "relationship_target_invariant_violated" in {item["code"] for item in report["issues"]}
+
+    review_plan = RefinementPlan(source_sha256="sha256:source", fail_on_unplanned_change=False)
+    review = compare_refinement_integrity(source, output, review_plan)
+    assert review["status"] == "review_required"
+    assert all(not item["blocking"] for item in review["issues"])

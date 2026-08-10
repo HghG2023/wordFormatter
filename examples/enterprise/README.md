@@ -1,17 +1,27 @@
-# 企业示例
+# 企业 DOCX 示例
 
-该目录的 DOCX、PNG 和模板均由 `../build_enterprise_example.py` 本地生成，不含真实业务数据。
+该目录的 DOCX、PNG 和模板由 `examples/build_enterprise_example.py` 生成，不包含真实业务数据。
 
-- `input.docx`：独立文档标题、1—6 级编号标题、长/短正文、图片、图题、表题、表格和未实现的参考文献角色。
-- `template_package/template.docx`：使用 `Corp*` 自定义 style ID 的模板。
-- `template_package/template_profile.json`：语义角色到唯一 style ID 的映射。
-- `sample.png`：输入 DOCX 中的真实媒体资源。
-- `example_run/styled.docx`：通过正式原位编译器生成的示例结果。
+- `input.docx`：包含标题、1–6 级标题、正文、图片、题注、表格和参考文献等结构。
+- `template_package/template.docx`：带 `Corp*` 自定义样式 ID 的模板 DOCX。
+- `template_package/template_profile.json`：语义角色到唯一样式 ID 的配置。
+- `sample.png`：输入 DOCX 使用的示例媒体。
 
-重新生成输入和模板：
+重新生成示例：
 
 ```powershell
-D:\Anaconda\python.exe examples\build_enterprise_example.py
+python examples\build_enterprise_example.py
 ```
 
-完整运行方法见仓库根目录 README。验收时应检查 `content_integrity_report.json` 的文本、对象计数、media 和 package validation，而不只检查输出文件是否存在。
+执行规则模式：
+
+```powershell
+wordformatter process `
+  --input examples\enterprise\input.docx `
+  --template examples\enterprise\template_package `
+  --template-type docx-bundle `
+  --output output `
+  --recognition-mode rules-only
+```
+
+运行结果位于 `output/` 下的独立工作区，不提交到仓库。验收时应检查 `run_result.json`、内容/结构完整性报告和质量报告，而不只检查 `styled.docx` 是否存在。

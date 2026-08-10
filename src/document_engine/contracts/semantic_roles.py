@@ -58,6 +58,20 @@ _IMPLEMENTED = [
     _role("table", "asset", raw=("table",), render="preserve_object"),
     _role("table.normal", "asset", style="table.normal", raw=("table",), render="table_style"),
     _role("caption.table", "caption", style="caption.table"),
+    _role("caption.formula", "caption", style="caption.formula"),
+    _role("formula.normal", "formula", style="formula.normal"),
+    *[
+        _role(f"paragraph.{name}", "paragraph", style=f"paragraph.{name}")
+        for name in ("quote", "note", "warning", "conclusion", "recommendation", "example", "code")
+    ],
+    _role("list.item", "list", style="list.item"),
+    _role("step", "list", style="step"),
+    _role("clause", "list", style="clause"),
+    _role("appendix.heading", "appendix", heading=True, level=True, style="appendix.heading"),
+    _role("bibliography.entry", "bibliography", style="bibliography.entry"),
+    _role("reference.entry", "bibliography", style="bibliography.entry"),
+    _role("footnote.normal", "note", style="footnote.normal"),
+    _role("endnote.normal", "note", style="endnote.normal"),
     _role("unknown", "unknown", raw=("unknown", "section_break"), render="preserve_object", review=True),
     _role("passthrough", "passthrough", raw=("paragraph", "table", "figure_container", "unknown", "section_break"), render="preserve_object"),
 ]
@@ -74,7 +88,6 @@ _RESERVED_IDS = [
     "list",
     "quote",
     "formula",
-    "caption.formula",
     "references",
     "reference.item",
     "appendix",
@@ -107,6 +120,9 @@ ROLE_ALIASES = {
     "image": "figure.container",
     "figure_container": "figure.container",
     "normal": "paragraph.normal",
+    **{name: f"paragraph.{name}" for name in ("quote", "note", "warning", "conclusion", "recommendation", "example", "code")},
+    "list_item": "list.item",
+    "reference_item": "bibliography.entry",
 }
 
 

@@ -25,6 +25,7 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str], bool], ...] = (
     ("model_identifier", re.compile(r"\b(?=[A-Z0-9-]{4,}\b)(?=[A-Z0-9-]*[A-Z])(?=[A-Z0-9-]*\d)[A-Z0-9]+(?:-[A-Z0-9]+)+\b"), True),
     ("scientific_number", re.compile(r"(?<!\w)[+-]?(?:\d+(?:\.\d+)?|\.\d+)[eE][+-]?\d+(?!\w)"), True),
     ("number_unit", re.compile(r"(?<!\w)\d+(?:\.\d+)?(?:[\u00a0\u202f ]+)(?:kg|g|mg|km|m|cm|mm|μm|nm|s|ms|Hz|kHz|MHz|GHz|V|mV|A|mA|W|kW|°C|%)(?!\w)"), True),
+    ("technical_symbol", re.compile(r"[±×÷≤≥≈≠∞∑∏√∫µμΩ℃°‰]"), True),
     ("date_time", re.compile(r"\b\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?\b"), True),
     ("number", re.compile(r"(?<!\w)\d+(?:[.,]\d+)*(?:%|‰)?(?!\w)"), False),
     ("latin_word", re.compile(r"\b[A-Za-z]+(?:['’-][A-Za-z]+)*\b"), False),

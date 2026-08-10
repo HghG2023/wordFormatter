@@ -18,7 +18,8 @@ TEMPLATE = ROOT / "examples" / "enterprise" / "template_package"
 
 def _config() -> EngineConfig:
     # This suite intentionally exercises the full refinement surface. Engine
-    # defaults are now template-first and enable only table/image handling.
+    # Defaults are template-first: table/image plus the conservative table-only
+    # micro layer; content cleanup and character normalization stay opt-in.
     refinement = RefinementConfig.load(ROOT / "examples" / "refinement" / "company-report.yaml")
     refinement.field_update.update({"backend": "update_on_open", "fallback": "update_on_open", "require_fresh_results": False, "export_pdf": False})
     refinement.quality.update({"render_pdf": False, "visual_regression": False})
@@ -49,6 +50,14 @@ def test_refinement_apply_sidecars_and_double_run_idempotency(tmp_path: Path) ->
         assert artifacts[name].exists(), name
     first_plan = json.loads(artifacts["document_refinement_plan"].read_text(encoding="utf-8"))
     assert {item["action"] for item in first_plan["intents"]} >= {"bookmark.add", "field.create_seq", "table.format", "image.fit"}
+    table_by_source = {
+        item["source_ids"][0]: item["intent_id"]
+        for item in first_plan["intents"]
+        if item["action"] == "table.format" and item["source_ids"]
+    }
+    micro_tables = [item for item in first_plan["intents"] if item["action"] == "micro.apply_table_profile"]
+    assert micro_tables
+    assert all(table_by_source[item["source_ids"][0]] in item["depends_on"] for item in micro_tables)
     field_update = json.loads(artifacts["field_update_report"].read_text(encoding="utf-8"))
     assert field_update["freshness"] == "stale_requires_open"
     assert field_update["status"] == "written"
@@ -79,3 +88,32 @@ def test_ambiguous_duplicate_caption_reference_is_preserved_for_review(tmp_path:
 
     assert "reference_target_not_unique" in {item["code"] for item in plan["review_items"]}
     assert not [item for item in plan["intents"] if item["action"] == "field.create_ref"]
+
+
+def test_audit_only_emits_findings_without_mutation_intents(tmp_path: Path) -> None:
+    config = _config()
+    config.refinement["mode"] = "audit_only"
+
+    result = process_document(INPUT, TEMPLATE, tmp_path / "audit-only", config=config, template_type="docx-bundle")
+    plan = json.loads(Path(result["artifacts"]["document_refinement_plan"]).read_text(encoding="utf-8"))
+
+    assert result["output_docx"] is None
+    assert plan["status"] == "audit_only"
+    assert plan["intents"] == []
+    assert plan["review_items"]
+
+
+def test_feature_level_write_opt_outs_are_honored(tmp_path: Path) -> None:
+    config = _config()
+    config.refinement["mode"] = "dry_run"
+    config.refinement["caption"]["upgrade_manual"] = False
+    config.refinement["cross_reference"]["replace_manual_number"] = False
+    config.refinement["typography"]["auto_fix"] = False
+
+    result = process_document(INPUT, TEMPLATE, tmp_path / "feature-opt-outs", config=config, template_type="docx-bundle")
+    plan = json.loads(Path(result["artifacts"]["document_refinement_plan"]).read_text(encoding="utf-8"))
+    actions = {item["action"] for item in plan["intents"]}
+
+    assert "field.create_seq" not in actions
+    assert "field.create_ref" not in actions
+    assert "text.replace_span" not in actions

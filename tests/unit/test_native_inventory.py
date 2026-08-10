@@ -65,3 +65,24 @@ def test_native_inventory_quarantines_unclosed_field(tmp_path: Path) -> None:
     assert len(inventory.fields) == 1 and inventory.fields[0].broken
     assert "missing_end" in inventory.fields[0].risk_flags
     assert any(item["code"] == "unclosed_complex_field" and item["blocking"] for item in inventory.high_risk_structures)
+
+
+def test_native_inventory_reads_enforced_protection_from_settings_part(tmp_path: Path) -> None:
+    path = tmp_path / "protected.docx"
+    document = Document()
+    document.add_paragraph("受保护的业务文本")
+    protection = OxmlElement("w:documentProtection")
+    protection.set(qn("w:edit"), "readOnly")
+    protection.set(qn("w:enforcement"), "1")
+    document.settings.element.insert(0, protection)
+    document.save(path)
+
+    inventory = build_native_word_inventory(path)
+
+    assert inventory.protected_document is True
+    assert any(
+        item["part_name"] == "word/settings.xml"
+        and item["code"] == "document_protected"
+        and item["blocking"]
+        for item in inventory.high_risk_structures
+    )

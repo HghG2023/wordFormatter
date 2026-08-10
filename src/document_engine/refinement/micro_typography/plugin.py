@@ -12,7 +12,11 @@ from .planner import MicroTypographyPlanner
 
 class MicroTypographyPlugin:
     name = "micro_typography"
-    depends_on = ("typography", "table", "formula", "header_footer", "footnote_endnote")
+    depends_on = (
+        "front_matter", "heading_numbering", "caption", "cross_reference", "toc", "section",
+        "table", "image", "formula", "header_footer", "list_formatting", "paragraph_types",
+        "footnote_endnote", "appendix", "bibliography", "technical_content", "typography",
+    )
     capabilities = frozenset({
         "micro_typography.character_profile", "run_span.split", "micro_typography.exact_replace",
         "micro_typography.safe_paragraph_delete", "micro_typography.table_profile",

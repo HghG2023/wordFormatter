@@ -65,7 +65,7 @@ def test_numbering_template_render_and_quality():
     )
     recognition = recognize_document(raw, recognition_mode="rules")
     tree = build_document_tree(recognition)
-    profile = load_template_profile(Path("examples/templates/default_template_profile.json"))
+    profile = load_template_profile(Path("examples/templates/default/template_profile.json"))
     numbering = NumberingEngine(profile.numbering).number(tree)
     assert any(value["kind"] == "heading" for value in numbering.values())
     render_tree = build_render_tree(tree, profile)
@@ -89,7 +89,7 @@ def test_json_profile_validation_reports_missing_field():
 
 
 def test_json_profile_loads_single_file():
-    bundle = load_template_bundle("examples/templates/default_template_profile.json", template_type="json-profile")
+    bundle = load_template_bundle("examples/templates/default/template_profile.json", template_type="json-profile")
     assert bundle.source_type == "json-profile"
     assert bundle.template_docx is None
     assert bundle.profile.style_for("heading.level_1") == "Heading 1"

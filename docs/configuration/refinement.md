@@ -14,9 +14,51 @@ Use `--refinement-profile examples/refinement/company-report.yaml` or set `templ
 | `fail_on_unplanned_change` | boolean | Blocks publication when observed effects exceed the plan. |
 | `retain_failure_snapshot` | boolean | Retains a hidden partial DOCX snapshot after a blocked transaction for controlled diagnostics. |
 
-Feature sections are `heading_numbering`, `caption`, `cross_reference`, `toc`, `section`, `table`, `image`, `formula`, `typography`, `front_matter`, `header_footer`, `list_formatting`, `paragraph_types`, `footnote_endnote`, `appendix`, and `bibliography`. Every section has an `enabled` flag and feature-specific policy.
+Feature sections are `heading_numbering`, `caption`, `cross_reference`, `toc`, `section`, `table`, `image`, `formula`, `typography`, `micro_typography`, `front_matter`, `header_footer`, `list_formatting`, `paragraph_types`, `footnote_endnote`, `appendix`, `bibliography`, and `technical_content`. Every section has an `enabled` flag and feature-specific policy. `style_fallbacks` is a shared style-definition layer rather than an executable plugin.
+
+The engine default layer remains inactive until a caller, template, genre, or company layer opts into refinement. Once opted in, the default enabled set is `table`, `image`, and the conservative `micro_typography` layer. The micro layer is table-only by default: it does not enable character profiles, text cleanup, tab/space rewriting, or blank-paragraph deletion. Macro table/section operations are dependency predecessors of micro operations; within the micro layer, table profiles precede character spans, exact text replacements follow formatting, and safe paragraph deletion runs last.
 
 `native_inventory` controls header/footer and footnote/endnote scanning and broken nested-field rejection. `field_update` selects `auto`, `word_com`, `libreoffice`, `update_on_open`, or `none`, plus fallback, freshness requirement, timeout, and PDF export. `quality` selects broken-reference, duplicate-bookmark, field-error, package-damage, PDF, and visual-regression gates.
+
+## Authority and execution order
+
+The implementation keeps macro layout and micro refinement under separate ownership:
+
+1. the template catalog and semantic style bindings resolve document title, heading levels, body, and any template-owned specialized styles;
+2. macro operations register heading/body structure and template styles;
+3. refinement plugins register micro operations and explicit section/page policies;
+4. the conflict detector, dependency graph, capability check, and declared-effect validator test the complete execution plan;
+5. the compiler imports the template package first, materializes only missing configured fallback styles, then executes the approved operations;
+6. field, package, business-text, relationship, media, and optional visual audits run before publication.
+
+This ordering means a micro operation cannot silently overwrite a template-owned title, heading, or body style. A specialized fallback is used only when its exact semantic role is absent from the template. The output plan records whether a binding came from the template or `configured_fallback`.
+
+## Detailed configuration domains
+
+| Domain | Template authority | Configured fallback or policy |
+|---|---|---|
+| Heading numbering | Reuses numbering inherited by the bound template heading style | `heading_numbering.fallback.levels.1..9` defines `number_format`, `level_text`, suffix, indentation, tabs, start and restart behavior |
+| TOC | Native TOC field and exact template TOC styles | `toc.level_style_roles` binds levels 1..9; `style_fallbacks.styles.toc.level_N` defines font, size, indentation, right tab and leader; `show_page_numbers` controls page-number output |
+| Captions | Caption style for each semantic caption role | `caption.profiles.figure/table/formula` defines label, sequence, simple/chapter mode, separator, chapter level, number format, position, and style role; label text changes only when `rewrite_label: true`, while unsafe position mismatches remain review items |
+| Cross references | Existing valid fields are preserved | Uniquely resolved manual numbers become native `REF`; configured page references become `PAGEREF`; ambiguous or protected spans are preserved/reviewed |
+| Tables | Existing table style and widths are preserved by default | Named presets select borders (`preserve`, `grid`, `three_line`, `none`), alignment, fonts, header validation/repeat, cell margins, spacing and row-break policy |
+| Images | Media bytes, relationships, floating placement and aspect ratio remain authoritative | Named presets define max width, paragraph alignment/spacing and keep-with-next; effective DPI is audited |
+| Sections/pages | Existing section definitions are the source baseline | `section.page_setup`, automatic front/body page numbering, and anchored `section.breaks` define paper, orientation, margins, text area, columns, break type and per-section page-number start/format |
+| Header/footer | Template package parts are imported before refinement | First/even/default header/footer patterns, odd/even and first-page flags, link-to-previous policy, per-section overrides, and native page fields (`{PAGE}`, `{NUMPAGES}`, `{SECTIONPAGES}`, `{STYLEREF:Heading 1}`) |
+| Reusable pages | Template styles referenced by the component must exist in the target | `front_matter.components` imports a DOCX body at document start or an exact before/after anchor; unsafe relations, private numbering, macros, signatures and bookmark collisions block import |
+| Lists/appendices | Template-owned list and appendix styles/numbering are reused first | Native numbering fallback, appendix heading style and alpha numbering; semantic recognition keeps list items distinct from headings |
+| Formula/code/units/symbols | Native OMML and source text are preserved | Formula alignment/style, code-block fallback style, and span-scoped unit/symbol font slots; normalization is off by default |
+| Notes/bibliography/paragraph types | Exact template semantic styles | Dedicated fallbacks for notes, bibliography, appendix, formulas, captions and code; generic macro body style is never replaced globally |
+
+The complete reference profile is `examples/refinement/full-micro-architecture.yaml`. It is deliberately an overlay: omitted level definitions and fallback style identity fields come from validated engine defaults, so a project can override just the properties it owns.
+
+### Fallback style schema
+
+Each `style_fallbacks.styles.<semantic_role>` entry has an exact `style_id`, `style_name`, and `style_type`, plus optional `based_on`, `font`, and `paragraph` objects. Font properties include Word font slots (`ascii`, `hAnsi`, `eastAsia`, `cs`), size, bold, and italic. Paragraph properties include alignment, left/right/first-line indent, spacing, line spacing, pagination flags, and a right-aligned tab stop with leader. Defaults include TOC levels 1–9, TOC heading, figure/table/formula captions, formula, code, appendix, bibliography, footnote, and endnote styles.
+
+### Reusable preset schema
+
+`table.presets` and `image.presets` accept additional project-defined names. Selecting a custom table preset materializes it into the resolved `micro_typography.table_defaults` profile, while an explicitly supplied micro table property still has the highest precedence. Built-in table presets are `company`, `academic`, and `three_line`; built-in image presets are `document`, `company`, and `academic`.
 
 ## CLI examples
 
@@ -45,4 +87,4 @@ For a headless environment, set `field_update.backend: update_on_open` and `requ
 - exact-manifest cleanup of cell-edge spaces, redundant interior spaces, tabs, manual line breaks, and redundant empty cell paragraphs;
 - a keep-row-together pagination policy by default, with optional `auto` and `allow` modes for unusually tall data rows.
 
-Set `table_defaults.header_rows` to a positive integer when automatic detection is not appropriate. `header_position` defaults to `top`, `max_header_rows` defaults to 2, and `header.max_cell_characters` defaults to 48 so an implausibly long header cannot trigger disruptive bold reflow. `style_name` may be omitted to preserve each table's current Word table style. The outer `micro_typography.enabled` switch remains off by default; when micro-typography is enabled, its nested table policy is on and template-first, while cleanup, language rewrites, blank-paragraph deletion, and unrelated enhancements remain off unless explicitly configured.
+Set `table_defaults.header_rows` to a positive integer when automatic detection is not appropriate. `header_position` defaults to `top`, `max_header_rows` defaults to 2, and `header.max_cell_characters` defaults to 48 so an implausibly long header cannot trigger disruptive bold reflow. `style_name` may be omitted to preserve each table's current Word table style. The standalone micro profile still defaults its outer switch to off, while the opted-in refinement default layer enables it in conservative table-only mode. Cleanup, language rewrites, blank-paragraph deletion, and unrelated enhancements remain off unless explicitly configured.

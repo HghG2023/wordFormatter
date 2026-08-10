@@ -136,3 +136,33 @@ def test_pageref_field_operation_targets_a_stable_bookmark(tmp_path: Path) -> No
     inventory = build_native_word_inventory(output)
     assert [field.field_type for field in inventory.fields] == ["PAGEREF"]
     assert [bookmark.name for bookmark in inventory.bookmarks] == ["wf_section_test"]
+
+
+def test_identical_field_instructions_are_reused_only_at_the_same_target(tmp_path: Path) -> None:
+    path = tmp_path / "repeated-seq.docx"
+    document = Document()
+    document.add_paragraph("Figure 1")
+    document.add_paragraph("Figure 2")
+    document.save(path)
+    locator = SourceLocator(path)
+    refs = [item.source_ref for item in locator.blocks.values() if item.kind == "paragraph"]
+
+    def create(identifier: str, ref, cached: str):
+        return execute_operation(
+            _operation(
+                "field.create_seq", identifier, ref,
+                value={"instruction": "SEQ Figure \\* ARABIC", "cached_result": cached},
+                span={"start": 7, "end": 8},
+            ),
+            locator,
+        )
+
+    first = create("first", refs[0], "1")
+    repeated_same_target = create("first-again", refs[0], "1")
+    second = create("second", refs[1], "2")
+    locator.document.save(path)
+
+    assert first.actual_value["status"] == "written"
+    assert repeated_same_target.actual_value["status"] == "reused"
+    assert second.actual_value["status"] == "written"
+    assert [item.field_type for item in build_native_word_inventory(path).fields] == ["SEQ", "SEQ"]

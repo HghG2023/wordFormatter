@@ -1,30 +1,37 @@
 # Changelog
 
+本文件记录面向使用者的代码与配置变化。一次性测试结果、运行报告和实施过程不作为 changelog 内容。
+
 ## Unreleased
-
-### Verified on 2026-07-29
-
-- Added the opt-in unified table profile `examples/refinement/table-unified.yaml`, table inventory tooling, and the registered `micro.apply_table_profile` handler.
-- Updated rule evidence for Chinese headings and figure/table captions without ASCII whitespace boundaries; package version now follows `pyproject.toml` (`0.3.0`).
-- Full regression result: `168 passed, 1 skipped in 22.21s`.
-- Fixed unknown-image metric extraction, package-directory-marker accounting, protected hyphen span mapping, package/media fingerprints, tab-stop text accounting, template style fallback, source header/footer preservation, and baseline-aware field validation.
-- Audited the real PDR DOCX with 107 tables and the company DOCX template. The formal run published `styled.docx` with `review_required`; 4227 render operations succeeded with zero failures and all blocking integrity gates passed.
-- Changed defaults so only table and image refinements are enabled. Table/image behavior is template-first; other enhancement plugins remain disabled unless explicitly requested.
-- Added a document-wide heading hierarchy audit. AI-capable modes send only anomalous headings through a downgrade-only second pass; rules-only and external-file runs preserve the decision and emit explicit review items instead of promoting it deterministically.
-- Limited automatic table headers to validated, contiguous top rows (maximum two by default) and moved header bolding into one idempotent table-level pass with a long-cell reflow guard.
-- Replaced stale current-state documentation; older 2026-07-28 micro-typography reports are retained as historical evidence.
 
 ### Added
 
-- Enterprise DOCX refinement inventory, contracts, plan-only feature plugins, dependency/conflict validation, and deterministic plan sidecars.
-- Registered OOXML operation handlers with transactional apply, expected-effect budgets, rollback metadata, and legacy compatibility.
-- TOC, SEQ/REF/bookmark, heading numbering, section, table, image, formula, typography, front matter, header/footer, list, note, appendix, and bibliography planning.
-- Word COM, LibreOffice, update-on-open, and none field-finalization backends with explicit freshness reporting and optional PDF export.
-- Plan-aware integrity, field/reference, layout, visual-regression, and review reports.
-- Apply, dry-run, and audit-only CLI modes; sample profile; architecture, ADR, migration, testing, and operations documentation.
-- Double-run, native inventory, operations, finalizer, integration, and large-document performance tests.
+- 建立完整的 refinement 微观配置层：模板优先样式降级、目录 1–9 级、标题/附录编号、图表公式题注、REF/PAGEREF、组件导入、页面/分节、页眉页脚、列表和技术内容。
+- 增加通用表格与图片预设、严格嵌套配置校验、真实 DOCX 操作测试和完整配置示例。
+- 支持复合题注域、模板编号复用、可证明的手工标题编号迁移以及生成组件的完整性预算。
+
+### Changed
+
+- 整理长期维护文档；历史审计、实施记录、性能快照和示例运行输出退出版本控制。
+- README 和 CLI 说明改为直接依据当前 `argparse` 入口、工作流和配置校验器。
+- 目录、题注、编号和微排版均遵循“模板精确绑定优先，缺失时才物化配置降级样式”。
+
+### Safety
+
+- 题注标签重写默认关闭；题注位置不确定时只生成复核项。
+- 手工标题编号仅在编号值、语义层级和文本范围均可证明时迁移。
+- 组件、域、书签、关系、媒体、节和文本变化纳入计划感知的完整性门禁。
+
+## 0.3.0 - 2026-07-29
+
+### Added
+
+- 企业 DOCX 语义决策、文档树、模板样式绑定和原位编译主链路。
+- 可选 refinement 清单、计划、操作注册表、事务执行和质量报告。
+- 规则、外部文件、OpenAI、DashScope 和 OpenAI-compatible Provider 路径。
+- Microsoft Word、LibreOffice、打开时更新等域终结策略。
 
 ### Compatibility
 
-- Refinement defaults enable only table and image handling; legacy callers that do not enable refinement retain their previous behavior.
-- Legacy RenderTree schemas and operations remain supported through compatibility loading and dispatch.
+- 未显式启用 refinement 的调用方保持原流程。
+- 旧 RenderTree 与操作仍通过兼容加载和分发路径支持。

@@ -273,6 +273,7 @@ def compile_workspace(
             anchor_mapping=bundle.anchor_mapping,
             strict=False,
             required_roles=refinement_plan.required_semantic_roles,
+            fallback_styles=refinement_plan.fallback_styles,
         )
         to_json_file(style_bindings, _artifact(root, artifacts, "style_bindings"))
         if style_bindings.get("status") != "valid":

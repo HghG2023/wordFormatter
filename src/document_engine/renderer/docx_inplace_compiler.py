@@ -20,6 +20,7 @@ from document_engine.utils.errors import DocumentEngineError
 from .operation_executor import execute_operation
 from .post_render_validator import validate_post_render
 from .source_locator import SourceLocator
+from .fallback_styles import ensure_configured_fallback_styles
 from .style_importer import import_template_style_dependencies
 from .template_package_importer import import_template_package_authority
 
@@ -84,7 +85,21 @@ class DocxInPlaceCompiler:
         if style_import["status"] == "blocked":
             transaction.unlink(missing_ok=True)
             return _report("blocked", target, [], style_import, {}, started)
+        # Establish template package authority before refinement operations so
+        # explicit section/header/footer micro policies are the final writer.
+        template_package = import_template_package_authority(
+            transaction,
+            template_bundle.template_docx,
+            include_header_footer=any(
+                intent.plugin == "header_footer" or intent.domain == "header_footer"
+                for intent in refinement_plan.intents
+            ) or "header_footer" in refinement_plan.enabled_plugins,
+        )
+        if template_package["status"] == "blocked":
+            transaction.unlink(missing_ok=True)
+            return _report("blocked", target, [], style_import, {}, started, template_package)
         document = Document(str(transaction))
+        style_import["fallback_styles"] = ensure_configured_fallback_styles(document, style_bindings)
         locator = SourceLocator(document)
         results = []
         failed_operation_id = ""
@@ -97,28 +112,18 @@ class DocxInPlaceCompiler:
             results.append(result)
             if result["status"] in {"failed", "blocked"} or result["effect_validation"]["status"] == "failed":
                 failed_operation_id = operation.operation_id
-        template_package: Dict[str, Any] = {"status": "not_run"}
         try:
             if failed_operation_id:
                 snapshot = _retain_snapshot(document, failure_snapshot) if retain_failure_snapshot else None
                 return _report("blocked", target, results, style_import, {}, started, template_package, failure_snapshot=snapshot)
             document.save(str(writing))
-            template_package = import_template_package_authority(
-                writing,
-                template_bundle.template_docx,
-                include_header_footer=any(
-                    intent.plugin == "header_footer" or intent.domain == "header_footer"
-                    for intent in refinement_plan.intents
-                ),
-            )
-            if template_package["status"] == "blocked":
-                snapshot = _copy_failure_snapshot(writing, failure_snapshot) if retain_failure_snapshot else None
-                return _report("blocked", target, results, style_import, {}, started, template_package, failure_snapshot=snapshot)
             os.replace(writing, transaction)
             integrity = validate_post_render(source, transaction, refinement_plan=refinement_plan)
             critical_failures = [item for item in results if item["status"] in {"failed", "blocked"} or item.get("effect_validation", {}).get("status") == "failed"]
             review_items = [item for item in results if item["status"] in {"review_required", "unsupported"}]
-            status = "blocked" if critical_failures or integrity.get("status") != "passed" else ("review_required" if review_items else "passed")
+            integrity_blocked = integrity.get("status") in {"failed", "blocked"}
+            integrity_review = integrity.get("status") == "review_required"
+            status = "blocked" if critical_failures or integrity_blocked else ("review_required" if review_items or integrity_review else "passed")
             if status != "blocked":
                 os.replace(transaction, target)
             snapshot = _copy_failure_snapshot(transaction, failure_snapshot) if status == "blocked" and retain_failure_snapshot else None
@@ -210,11 +215,14 @@ def _ordered_operations(render_tree: RenderTree):
 
 
 def _operation_order_key(operation):
+    if operation.operation == "section.apply_page_setup":
+        return (65, operation.source_id, 0, operation.operation_id)
     stage = {
         "base": 10,
+        "component": 15,
         "bookmark": 20,
         "numbering": 30,
-        "field": 40 if operation.operation == "field.create_seq" else 50,
+        "field": 40 if operation.operation in {"field.create_seq", "field.create_caption_number"} else 50,
         "toc": 60,
         "section": 70,
         "header_footer": 75,
@@ -267,8 +275,23 @@ def _validate_effect_budget(result: Dict[str, Any]) -> Dict[str, Any]:
             issues.append({"code": "field_effect_budget_exceeded", "field_type": field_type, "expected": expected_fields.get(field_type, 0), "actual": delta})
     if expected.get("media_invariant", False) and actual.get("media_changed", False):
         issues.append({"code": "media_invariant_violated"})
-    if expected.get("relationship_invariant", False) and actual.get("relationship_changed", False):
+    if expected.get("relationship_invariant", False) and actual.get("relationship_changed", False) and not expected.get("relationship_changes"):
         issues.append({"code": "relationship_invariant_violated"})
+    actual_status = str((result.get("actual_value") or {}).get("status", ""))
+    if expected.get("enforcement", "budget") == "exact" and actual_status != "reused":
+        for name in ("bookmark_delta", "paragraph_delta", "table_delta", "section_delta", "relationship_delta"):
+            expected_value = int(expected.get(name, 0))
+            if expected_value and int(actual.get(name, 0)) != expected_value:
+                issues.append({
+                    "code": "required_effect_missing", "effect": name,
+                    "expected": expected_value, "actual": int(actual.get(name, 0)),
+                })
+        for field_type, expected_value in expected_fields.items():
+            if int(expected_value) and int(actual.get("field_delta", {}).get(field_type, 0)) != int(expected_value):
+                issues.append({
+                    "code": "required_field_effect_missing", "field_type": field_type,
+                    "expected": int(expected_value), "actual": int(actual.get("field_delta", {}).get(field_type, 0)),
+                })
     return {"status": "failed" if issues else "passed", "issues": issues}
 
 

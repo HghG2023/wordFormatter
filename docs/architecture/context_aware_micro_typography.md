@@ -17,7 +17,7 @@ immutable DOCX source
   -> atomic publication
 ```
 
-The normal enterprise workflow loads `MicroTypographyPlugin` through `default_plugins()`. The phase-2-only `MicroTypographyService` uses the same analyzer, planner, registered handlers, `SourceLocator`, and quality gates when an already styled document must not be restyled by phase 1.
+The normal enterprise workflow loads `MicroTypographyPlugin` through `default_plugins()`. The standalone `MicroTypographyService` uses the same analyzer, planner, registered handlers, `SourceLocator`, and quality gates when an already styled document should receive only micro-typography processing.
 
 ## Contracts
 
@@ -38,10 +38,10 @@ Token detection is ordered and overlap-aware for URLs, email, Windows/Linux path
 - Character profiles are emitted only for unprotected grapheme spans with non-empty resolved properties.
 - Formatting handlers split only plain text runs at exact boundaries, clone existing run properties, and change only requested `rPr` slots.
 - Exact text cleanup runs right-to-left per paragraph to prevent offset drift.
-- Body empty-paragraph deletion runs bottom-to-top to keep phase-1 source identities stable.
+- Body empty-paragraph deletion runs bottom-to-top to keep source identities stable.
 - Table-cell targets retain their body-level table source reference plus `{row, column, paragraph}` address.
 - Overlap conflict keys include the table address, preventing unrelated cells from being treated as the same writer.
 
 ## Complexity
 
-Paragraph analysis is approximately O(characters + runs + token matches). Policy results are cached by context/span/config key. Writes are deterministic and single-threaded. A generated 1,000-page fixture completes the analyzer test in 2.35 seconds on the delivery environment.
+Paragraph analysis is approximately O(characters + runs + token matches). Policy results are cached by context/span/config key. Writes are deterministic and single-threaded. Performance must be measured with the scripts under `tests/performance/` for the target document and environment; no fixed machine-specific timing is part of this architecture contract.
