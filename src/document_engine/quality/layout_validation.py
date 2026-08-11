@@ -89,9 +89,9 @@ def _section_details(document: Any) -> list[Dict[str, Any]]:
         details.append({
             "index": index,
             "role": "cover" if index == 0 else ("front_matter" if index == 1 else "body"),
-            "page_number_format": _attr(number, "fmt") if number is not None else None,
+            "page_number_format": (_attr(number, "fmt") or "decimal") if number is not None else None,
             "page_number_start": int(_attr(number, "start")) if number is not None and str(_attr(number, "start") or "").isdigit() else None,
-            "break_type": _attr(break_node, "val") if break_node is not None else "continuous",
+            "break_type": (_attr(break_node, "val") or "nextPage") if break_node is not None else "nextPage",
             "different_first_page": bool(section.different_first_page_header_footer),
             "different_odd_even": bool(document.settings.odd_and_even_pages_header_footer),
             "link_to_previous": {

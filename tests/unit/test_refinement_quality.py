@@ -155,6 +155,23 @@ def test_layout_and_visual_reports_cover_review_and_block_paths(tmp_path: Path) 
     assert visual["issues"][0]["code"] == "pdf_page_count_changed"
 
 
+def test_layout_report_resolves_word_default_section_and_page_number_values(tmp_path: Path) -> None:
+    path = tmp_path / "word-default-section-values.docx"
+    document = Document()
+    document.add_paragraph("Body")
+    section = document.sections[-1]._sectPr
+    page_number = OxmlElement("w:pgNumType")
+    page_number.set(qn("w:start"), "1")
+    section.append(page_number)
+    document.save(path)
+
+    reported = validate_layout(path)["sections"][0]
+
+    assert reported["break_type"] == "nextPage"
+    assert reported["page_number_format"] == "decimal"
+    assert reported["page_number_start"] == 1
+
+
 def test_plan_aware_integrity_detects_unplanned_business_change(tmp_path: Path) -> None:
     source = tmp_path / "source.docx"
     output = tmp_path / "output.docx"

@@ -207,7 +207,7 @@ def _section_role_inventory(locator: SourceLocator) -> list[Dict[str, Any]]:
             "page_number_format": numbering[0] if numbering else None,
             "page_number_start": numbering[1] if numbering else None,
             "different_first_page": any(etree.QName(child).localname == "titlePg" for child in section),
-            "break_type": next((_attr(child, "val") for child in section if etree.QName(child).localname == "type"), "continuous"),
+            "break_type": next((_attr(child, "val") or "nextPage" for child in section if etree.QName(child).localname == "type"), "nextPage"),
         })
     return output
 
