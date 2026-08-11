@@ -5,7 +5,8 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Mapping
+from datetime import datetime, timezone
+from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 from document_engine.contracts.decision import (
@@ -81,6 +82,7 @@ ALLOWED_PROVIDER_CONFIG_KEYS = {
     "max_retries",
     "model",
     "structured_output",
+    "thinking_mode",
     "timeout",
 }
 
@@ -102,6 +104,7 @@ class OpenAICompatibleSettings:
     api_key_env: str
     api_style: str
     structured_output: str
+    thinking_mode: str = "provider_default"
     timeout: float = 60.0
     max_retries: int = 2
     batch_size: int = 100
@@ -170,6 +173,7 @@ class OpenAICompatibleSettings:
             )
         api_style = str(values.get("api_style") or profile.api_style).strip().lower()
         structured_output = str(values.get("structured_output") or profile.structured_output).strip().lower()
+        thinking_mode = str(values.get("thinking_mode", "provider_default")).strip().lower()
         if api_style not in {"responses", "chat-completions"}:
             raise DocumentEngineError(
                 f"Unsupported api_style: {api_style}",
@@ -182,6 +186,18 @@ class OpenAICompatibleSettings:
                 code="AI_PROVIDER_CONFIG_INVALID",
                 category="provider",
             )
+        if thinking_mode not in {"provider_default", "enabled", "disabled"}:
+            raise DocumentEngineError(
+                f"Unsupported thinking_mode: {thinking_mode}",
+                code="AI_PROVIDER_CONFIG_INVALID",
+                category="provider",
+            )
+        if api_style == "responses" and thinking_mode != "provider_default":
+            raise DocumentEngineError(
+                "Explicit thinking_mode is supported only by the chat-completions adapter.",
+                code="AI_PROVIDER_CONFIG_INVALID",
+                category="provider",
+            )
         return cls(
             provider_type=normalized,
             model=model,
@@ -189,6 +205,7 @@ class OpenAICompatibleSettings:
             api_key_env=api_key_env,
             api_style=api_style,
             structured_output=structured_output,
+            thinking_mode=thinking_mode,
             timeout=_positive_float(values.get("timeout", 60.0), "timeout"),
             max_retries=_non_negative_int(values.get("max_retries", 2), "max_retries"),
             batch_size=_positive_int(values.get("batch_size", 100), "batch_size"),
@@ -208,6 +225,7 @@ class OpenAICompatibleProvider:
         api_key: str | None = None,
         client: Any | None = None,
         environ: Mapping[str, str] | None = None,
+        event_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.settings = settings
         self.provider_type = settings.provider_type
@@ -216,6 +234,8 @@ class OpenAICompatibleProvider:
         self.max_retries = settings.max_retries
         self.batch_size = settings.batch_size
         self.max_response_bytes = settings.max_response_bytes
+        self.event_sink = event_sink
+        self.audit_log: list[dict[str, Any]] = []
         if client is not None:
             self.client = client
             return
@@ -253,19 +273,26 @@ class OpenAICompatibleProvider:
         api_key: str | None = None,
         client: Any | None = None,
         environ: Mapping[str, str] | None = None,
+        event_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> "OpenAICompatibleProvider":
         """Build a provider from a service alias and optional non-secret settings."""
 
         settings = OpenAICompatibleSettings.resolve(provider_type, config, environ=environ)
-        return cls(settings, api_key=api_key, client=client, environ=environ)
+        return cls(settings, api_key=api_key, client=client, environ=environ, event_sink=event_sink)
 
     def decide(self, request: StructureDecisionRequest) -> StructureDecisionResponse:
         request.validate()
         decisions: list[StructureDecision] = []
         warnings: list[dict[str, Any]] = []
+        batch_total = max(1, (len(request.blocks) + self.batch_size - 1) // self.batch_size)
         for offset in range(0, len(request.blocks), self.batch_size):
             batch = request.blocks[offset : offset + self.batch_size]
-            payload = self._request_batch(request, batch)
+            payload = self._request_batch(
+                request,
+                batch,
+                batch_index=offset // self.batch_size + 1,
+                batch_total=batch_total,
+            )
             decisions.extend(StructureDecision.from_dict(item) for item in payload.get("decisions", []))
             warnings.extend(dict(item) for item in payload.get("warnings", []))
         response = StructureDecisionResponse(
@@ -273,7 +300,10 @@ class OpenAICompatibleProvider:
             provider=DecisionProviderInfo(
                 self.provider_type,
                 model=self.model,
-                provider_version=f"openai-compatible-v1:{self.settings.api_style}",
+                provider_version=(
+                    f"openai-compatible-v1:{self.settings.api_style}:"
+                    f"thinking-{self.settings.thinking_mode}"
+                ),
             ),
             decisions=decisions,
             warnings=warnings,
@@ -281,9 +311,27 @@ class OpenAICompatibleProvider:
         response.validate(request)
         return response
 
-    def _request_batch(self, request: StructureDecisionRequest, blocks: list[dict[str, Any]]) -> dict[str, Any]:
+    def _request_batch(
+        self,
+        request: StructureDecisionRequest,
+        blocks: list[dict[str, Any]],
+        *,
+        batch_index: int,
+        batch_total: int,
+    ) -> dict[str, Any]:
         last_error: Exception | None = None
         base_prompt = build_provider_prompt(request, blocks)
+        started = time.perf_counter()
+        request_bytes = len(base_prompt.encode("utf-8"))
+        self._emit(
+            "batch_started",
+            "started",
+            batch_index=batch_index,
+            batch_total=batch_total,
+            block_count=len(blocks),
+            request_bytes=request_bytes,
+            retry_index=0,
+        )
         for attempt in range(self.max_retries + 1):
             try:
                 correction = _retry_correction(last_error) if attempt else ""
@@ -299,15 +347,57 @@ class OpenAICompatibleProvider:
                 if any(not isinstance(item, Mapping) for item in payload.get("warnings", [])):
                     raise DecisionContractError("Provider warnings must be an array of objects.")
                 _validate_batch_decisions(request, blocks, parsed)
+                self._emit(
+                    "batch_completed",
+                    "success",
+                    batch_index=batch_index,
+                    batch_total=batch_total,
+                    block_count=len(blocks),
+                    request_bytes=request_bytes,
+                    response_bytes=len(output_text.encode("utf-8")),
+                    retry_index=attempt,
+                    duration_ms=round((time.perf_counter() - started) * 1000, 3),
+                )
                 return payload
             except (json.JSONDecodeError, DecisionContractError) as exc:
                 last_error = exc
                 if attempt < self.max_retries:
+                    self._emit(
+                        "batch_retry",
+                        "retrying",
+                        batch_index=batch_index,
+                        batch_total=batch_total,
+                        block_count=len(blocks),
+                        request_bytes=request_bytes,
+                        retry_index=attempt + 1,
+                        error_type=type(exc).__name__,
+                    )
                     time.sleep(min(0.25 * (2**attempt), 1.0))
             except Exception as exc:  # SDK-specific exceptions stay inside this adapter.
                 last_error = exc
                 if attempt < self.max_retries:
+                    self._emit(
+                        "batch_retry",
+                        "retrying",
+                        batch_index=batch_index,
+                        batch_total=batch_total,
+                        block_count=len(blocks),
+                        request_bytes=request_bytes,
+                        retry_index=attempt + 1,
+                        error_type=type(exc).__name__,
+                    )
                     time.sleep(min(0.25 * (2**attempt), 1.0))
+        self._emit(
+            "batch_failed",
+            "failed",
+            batch_index=batch_index,
+            batch_total=batch_total,
+            block_count=len(blocks),
+            request_bytes=request_bytes,
+            retry_index=self.max_retries,
+            duration_ms=round((time.perf_counter() - started) * 1000, 3),
+            error_type=type(last_error).__name__ if last_error else "unknown",
+        )
         raise DocumentEngineError(
             f"{self.provider_type} decision request failed or returned an invalid response.",
             code="AI_PROVIDER_RESPONSE_INVALID",
@@ -337,19 +427,40 @@ class OpenAICompatibleProvider:
                 if self.settings.structured_output == "json-schema"
                 else {"type": "json_object"}
             )
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=[
+            kwargs = {
+                "model": self.model,
+                "messages": [
                     {"role": "system", "content": _SYSTEM_INSTRUCTIONS},
                     {"role": "user", "content": prompt},
                 ],
-                response_format=response_format,
-                timeout=self.timeout,
+                "response_format": response_format,
+                "timeout": self.timeout,
+            }
+            if self.settings.thinking_mode != "provider_default":
+                kwargs["extra_body"] = {"thinking": {"type": self.settings.thinking_mode}}
+            response = self.client.chat.completions.create(
+                **kwargs,
             )
             output_text = _chat_output_text(response)
         if not isinstance(output_text, str) or not output_text.strip():
             raise DecisionContractError("Provider response text is missing.")
         return output_text
+
+    def _emit(self, event: str, status: str, **details: Any) -> None:
+        payload = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "stage": "provider",
+            "event": event,
+            "status": status,
+            "provider": self.provider_type,
+            "model": self.model,
+            "api_style": self.settings.api_style,
+            "thinking_mode": self.settings.thinking_mode,
+            **details,
+        }
+        self.audit_log.append(payload)
+        if self.event_sink is not None:
+            self.event_sink(dict(payload))
 
 
 _SYSTEM_INSTRUCTIONS = (

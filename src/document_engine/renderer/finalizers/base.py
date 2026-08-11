@@ -17,6 +17,7 @@ class FinalizerResult:
     capabilities: Dict[str, Any] = field(default_factory=dict)
     error: Dict[str, Any] | None = None
     warnings: list[Dict[str, Any]] = field(default_factory=list)
+    events: list[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

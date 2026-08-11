@@ -315,8 +315,9 @@ def main(argv: list[str] | None = None) -> int:
                 decision_response_path=args.decision_response,
             )
         if args.review_report:
-            source_report = Path(str(result.get("artifacts", {}).get("review_report_html", "")))
-            if source_report.exists():
+            source_value = str(result.get("artifacts", {}).get("review_report_html") or "").strip()
+            source_report = Path(source_value) if source_value else None
+            if source_report is not None and source_report.is_file():
                 target_report = Path(args.review_report)
                 target_report.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source_report, target_report)

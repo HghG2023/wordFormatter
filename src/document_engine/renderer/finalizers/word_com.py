@@ -55,6 +55,7 @@ class WordComFinalizer:
                     backend_version=str(payload.get("word_version", "")),
                     error={"code": str(payload.get("error_code", "WORD_COM_FAILED")), "message": str(payload.get("message", "Word COM worker failed."))},
                     warnings=[{"code": "worker_stderr_suppressed", "message": "Worker diagnostics are intentionally not copied into normal logs."}] if completed.stderr else [],
+                    events=list(payload.get("events", [])),
                 )
             return FinalizerResult(
                 self.name,
@@ -65,6 +66,7 @@ class WordComFinalizer:
                 backend_version=str(payload.get("word_version", "")),
                 pdf_path=str(pdf_path) if pdf_path and pdf_path.exists() else None,
                 capabilities={"refreshes_fields": True, "repaginates": True, "exports_pdf": export_pdf, "word_pagination": True, "isolated_subprocess": True},
+                events=list(payload.get("events", [])),
             )
         except subprocess.TimeoutExpired:
             return FinalizerResult(
@@ -81,7 +83,8 @@ class WordComFinalizer:
 
 
 def _worker(docx_path: Path, result_path: Path, pdf_path: Path | None) -> int:
-    payload = {"status": "failed"}
+    events = []
+    payload = {"status": "failed", "events": events}
     word = None
     document = None
     try:
@@ -92,7 +95,10 @@ def _worker(docx_path: Path, result_path: Path, pdf_path: Path | None) -> int:
         word = win32com.client.DispatchEx("Word.Application")
         word.Visible = False
         word.DisplayAlerts = 0
+        step = time.perf_counter()
         document = word.Documents.Open(str(docx_path), ReadOnly=False, AddToRecentFiles=False, Visible=False)
+        events.append({"event": "open", "status": "passed", "duration_ms": round((time.perf_counter() - step) * 1000, 3)})
+        step = time.perf_counter()
         for story_type in range(1, 18):
             try:
                 story = document.StoryRanges(story_type)
@@ -101,17 +107,29 @@ def _worker(docx_path: Path, result_path: Path, pdf_path: Path | None) -> int:
                     story = story.NextStoryRange
             except Exception:
                 continue
+        events.append({"event": "update_story_fields", "status": "passed", "duration_ms": round((time.perf_counter() - step) * 1000, 3)})
+        step = time.perf_counter()
         document.Fields.Update()
+        events.append({"event": "update_fields", "status": "passed", "duration_ms": round((time.perf_counter() - step) * 1000, 3)})
+        step = time.perf_counter()
         for index in range(1, document.TablesOfContents.Count + 1):
             document.TablesOfContents(index).Update()
+        events.append({"event": "update_toc", "status": "passed", "duration_ms": round((time.perf_counter() - step) * 1000, 3)})
+        step = time.perf_counter()
         document.Repaginate()
+        events.append({"event": "repaginate", "status": "passed", "duration_ms": round((time.perf_counter() - step) * 1000, 3)})
+        step = time.perf_counter()
         document.Save()
+        events.append({"event": "save", "status": "passed", "duration_ms": round((time.perf_counter() - step) * 1000, 3)})
         if pdf_path is not None:
+            step = time.perf_counter()
             document.ExportAsFixedFormat(str(pdf_path), 17)
-        payload = {"status": "fresh", "word_version": str(word.Version)}
+            events.append({"event": "export_pdf", "status": "passed", "duration_ms": round((time.perf_counter() - step) * 1000, 3)})
+        payload = {"status": "fresh", "word_version": str(word.Version), "events": events}
         return_code = 0
     except Exception as exc:
-        payload = {"status": "failed", "error_code": "WORD_COM_FAILED", "message": str(exc), "error_type": type(exc).__name__}
+        events.append({"event": "worker_failed", "status": "failed", "error_type": type(exc).__name__, "error_code": "WORD_COM_FAILED"})
+        payload = {"status": "failed", "error_code": "WORD_COM_FAILED", "message": str(exc), "error_type": type(exc).__name__, "events": events}
         return_code = 1
     finally:
         if document is not None:
