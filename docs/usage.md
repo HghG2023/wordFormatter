@@ -151,7 +151,7 @@ wordformatter inspect-docx --input input.docx --output output\inventory.json
 - `dashscope`：使用 `DASHSCOPE_API_KEY`，模型和地址可由 `DASHSCOPE_MODEL`、`DASHSCOPE_BASE_URL` 覆盖。
 - `openai-compatible`：使用 `WORDFORMATTER_AI_API_KEY`、`WORDFORMATTER_AI_MODEL`、`WORDFORMATTER_AI_BASE_URL`。
 
-`--provider-config` 只接受受支持的非敏感 JSON 字段。包含实际 API key、token、secret 或 password 的配置会被拒绝。
+`--provider-config` 只接受受支持的非敏感 JSON 字段。包含实际 API key、token、secret 或 password 的配置会被拒绝。`thinking_mode` 接受 `provider_default`、`enabled` 或 `disabled`；DeepSeek 的严格运行应同时使用 `api_style: chat-completions` 与 `thinking_mode: disabled`。非默认 thinking 模式不支持 `responses` 路径，配置时会直接报错而不会静默忽略。
 
 ## 退出码与自动化判断
 

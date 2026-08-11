@@ -98,6 +98,8 @@ wordformatter validate-template `
 
 规则模式不需要网络或密钥。AI 模式支持 `openai`、`dashscope` 和 `openai-compatible`；配置文件只允许非敏感参数，密钥必须通过对应环境变量传入。选择 AI Provider 且未显式指定识别模式时，CLI 使用 `hybrid-permissive`；需要失败即阻断时显式使用 `--recognition-mode hybrid-strict --strict`。
 
+Provider 配置支持 `thinking_mode: provider_default | enabled | disabled`。DeepSeek 应使用 `api_style: chat-completions`；需要确定性关闭思考时显式设置 `thinking_mode: disabled`。非默认 thinking 模式不会在 `responses` API 上被静默忽略，而是直接返回配置错误。运行日志只记录批次、字节数、重试、耗时和 thinking 枚举值，不记录 API Key、Authorization、完整 prompt 或响应正文。
+
 ## 状态与退出码
 
 - `passed`、`prepared`：退出码 `0`。
@@ -105,7 +107,7 @@ wordformatter validate-template `
 - `blocked`：退出码 `4`，阻断性校验未通过。
 - `failed`：退出码 `1`。
 
-对 `validate-template`，`0` 表示核心和扩展角色均已证明覆盖，`3` 表示核心完整但未提供 refinement、扩展覆盖仍需复核，`4` 表示核心缺失或所提供的映射/fallback 无效；其 `valid` 只有在退出 `0` 时为 `true`。其他工作流不要只凭 `styled.docx` 是否存在判断成功；自动化调用应读取 `run_result.json`、`quality_report.json` 和完整性报告。
+对 `validate-template`，`0` 表示核心和扩展角色均已证明覆盖，`3` 表示核心完整但未提供 refinement、扩展覆盖仍需复核，`4` 表示核心缺失或所提供的映射/fallback 无效；其 `valid` 只有在退出 `0` 时为 `true`。其他工作流不要只凭 `styled.docx` 是否存在判断成功；自动化调用应读取 `run_result.json`、`quality_report.json`、`pre_finalize_integrity_report.json`、`post_finalize_integrity_report.json` 和 `workflow_events.jsonl`。请求 PDF 而实际未生成时属于确定性质量阻断。
 
 ## 文档
 

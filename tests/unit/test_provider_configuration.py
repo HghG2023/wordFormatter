@@ -58,6 +58,33 @@ def test_generic_provider_reads_standard_environment() -> None:
 
     assert settings.model == "local-model"
     assert settings.base_url == "http://127.0.0.1:8000/v1"
+    assert settings.thinking_mode == "provider_default"
+
+
+def test_chat_provider_accepts_explicit_thinking_mode() -> None:
+    settings = OpenAICompatibleSettings.resolve(
+        "openai-compatible",
+        {
+            "model": "deepseek-model",
+            "base_url": "https://api.deepseek.example/v1",
+            "api_style": "chat-completions",
+            "thinking_mode": "disabled",
+        },
+        environ={},
+    )
+
+    assert settings.thinking_mode == "disabled"
+
+
+def test_responses_provider_rejects_vendor_thinking_mode() -> None:
+    with pytest.raises(DocumentEngineError) as caught:
+        OpenAICompatibleSettings.resolve(
+            "openai",
+            {"model": "model", "thinking_mode": "disabled"},
+            environ={},
+        )
+
+    assert caught.value.code == "AI_PROVIDER_CONFIG_INVALID"
 
 
 def test_remote_plain_http_provider_is_rejected() -> None:

@@ -18,7 +18,7 @@ Feature sections are `heading_numbering`, `caption`, `cross_reference`, `toc`, `
 
 The engine default layer remains inactive until a caller, template, genre, or company layer opts into refinement. Once opted in, the default enabled set is `table`, `image`, and the conservative `micro_typography` layer. The micro layer is table-only by default: it does not enable character profiles, text cleanup, tab/space rewriting, or blank-paragraph deletion. Macro table/section operations are dependency predecessors of micro operations; within the micro layer, table profiles precede character spans, exact text replacements follow formatting, and safe paragraph deletion runs last.
 
-`native_inventory` controls header/footer and footnote/endnote scanning and broken nested-field rejection. `field_update` selects `auto`, `word_com`, `libreoffice`, `update_on_open`, or `none`, plus fallback, freshness requirement, timeout, and PDF export. `quality` selects broken-reference, duplicate-bookmark, field-error, package-damage, PDF, and visual-regression gates.
+`native_inventory` controls header/footer and footnote/endnote scanning and broken nested-field rejection. `field_update` selects `auto`, `word_com`, `libreoffice`, `update_on_open`, or `none`, plus fallback, freshness requirement, timeout, and PDF export. A profile that can select Word COM is limited to 180 seconds. `quality` selects broken-reference, duplicate-bookmark, field-error, package-damage, PDF, and visual-regression gates.
 
 ## Authority and execution order
 
@@ -42,9 +42,9 @@ This ordering means a micro operation cannot silently overwrite a template-owned
 | Captions | Caption style for each semantic caption role | `caption.profiles.figure/table/formula` defines label, sequence, simple/chapter mode, separator, chapter level, number format, position, and style role; label text changes only when `rewrite_label: true`, while unsafe position mismatches remain review items |
 | Cross references | Existing valid fields are preserved | Uniquely resolved manual numbers become native `REF`; configured page references become `PAGEREF`; ambiguous or protected spans are preserved/reviewed |
 | Tables | Existing table style and widths are preserved by default | Named presets select borders (`preserve`, `grid`, `three_line`, `none`), alignment, fonts, header validation/repeat, cell margins, spacing and row-break policy |
-| Images | Media bytes, relationships, floating placement and aspect ratio remain authoritative | Named presets define max width, paragraph alignment/spacing and keep-with-next; effective DPI is audited |
-| Sections/pages | Existing section definitions are the source baseline | `section.page_setup`, automatic front/body page numbering, and anchored `section.breaks` define paper, orientation, margins, text area, columns, break type and per-section page-number start/format |
-| Header/footer | Template package parts are imported before refinement | First/even/default header/footer patterns, odd/even and first-page flags, link-to-previous policy, per-section overrides, and native page fields (`{PAGE}`, `{NUMPAGES}`, `{SECTIONPAGES}`, `{STYLEREF:Heading 1}`) |
+| Images | Media bytes, relationships, floating placement and aspect ratio remain authoritative | Named presets define max width, paragraph alignment/spacing and keep-with-next; `paragraph_height_policy: release_exact_for_inline` releases only an inline image's clipping exact line height, while floating images are preserved for review; effective DPI is audited |
+| Sections/pages | Existing section definitions are the source baseline | `section.page_setup`, anchored `section.breaks`, and `section.page_numbering` define paper, orientation, margins, text area, columns and deterministic cover/front-matter/body numbering; `toc.insertion_anchor: body_start` reuses `section.body_start_anchor` |
+| Header/footer | Template package parts are imported before refinement | First/even/default header/footer patterns, odd/even and first-page flags, link-to-previous policy, stable role-based or legacy index overrides, and native page fields (`{PAGE}`, `{NUMPAGES}`, `{SECTIONPAGES}`, `{STYLEREF:Heading 1}`); cover suppression removes only page-number fields |
 | Reusable pages | Template styles referenced by the component must exist in the target | `front_matter.components` imports a DOCX body at document start or an exact before/after anchor; unsafe relations, private numbering, macros, signatures and bookmark collisions block import |
 | Lists/appendices | Template-owned list and appendix styles/numbering are reused first | Native numbering fallback, appendix heading style and alpha numbering; semantic recognition keeps list items distinct from headings |
 | Formula/code/units/symbols | Native OMML and source text are preserved | Formula alignment/style, code-block fallback style, and span-scoped unit/symbol font slots; normalization is off by default |
@@ -76,7 +76,30 @@ python -m document_engine.cli.main process `
   --refinement-mode dry-run
 ```
 
-For a headless environment, set `field_update.backend: update_on_open` and `require_fresh_results: false`. For a controlled Windows delivery runner, use `word_com` and require fresh results.
+For a headless environment, set `field_update.backend: update_on_open` and `require_fresh_results: false`. For a controlled Windows delivery runner, use `word_com`, `fallback: none`, `require_fresh_results: true`, and a timeout no greater than 180 seconds. Apply writes pre-Word and post-Word integrity reports separately: the first enforces the plan's change budget; the second tolerates Word's field caches, relationship IDs and media-name normalization while still blocking business-text, media-content, field-instruction or section-semantic loss. `workflow_events.jsonl` is the redacted stage/operation timeline and `failure_report.json` preserves the original exception chain on failure.
+
+For a cover, revision page and generated TOC, derive document-specific anchors after a dry-run and use the structured region policy below. `body_start_anchor` must resolve uniquely in strict mode; a literal placeholder must never be used for Apply.
+
+```yaml
+toc:
+  insertion_anchor: body_start
+front_matter:
+  components:
+    - {component_id: cover, section_role: cover, source_docx: cover.docx, position: document_start, allow_sections: false}
+    - {component_id: revision, section_role: front_matter, source_docx: revision.docx, position: before, anchor: src_000123, allow_sections: false}
+section:
+  body_start_anchor: src_000123
+  page_numbering:
+    enabled: true
+    cover: {component_id: cover, visible: false}
+    front_matter: {format: lowerRoman, start: 1, visible: true}
+    body: {format: decimal, start: 1, visible: true}
+header_footer:
+  section_overrides:
+    - {role: cover, link_to_previous: false, suppress_page_fields: true}
+    - {role: front_matter, link_to_previous: false}
+    - {role: body, link_to_previous: false}
+```
 
 ## Unified table preset
 

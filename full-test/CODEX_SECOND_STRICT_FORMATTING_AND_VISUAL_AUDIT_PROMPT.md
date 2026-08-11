@@ -240,8 +240,12 @@ working/final/assisted/INT-<nnn>/styled.docx
 - `micro_typography.max_layout_iterations: 3`、`render_validation: word`、语言报告和清理报告输出开启；单位使用明确的 Latin 字体策略，技术符号使用 Cambria Math，二者都只做 span 格式化、不做文本归一化；
 - 文本清理、空段删除、任意规范化等可能改变业务内容的操作保持关闭；
 - 封面组件 `position: document_start`；修订页组件 `position: before` 且 `anchor` 为 T1 确认的正文首锚点；
-- 两个组件 `allow_sections: false`；封面声明 `required_style_roles: [document_title, paragraph.normal, table.normal]`，修订页声明 `required_style_roles: [paragraph.normal, table.normal]`；
-- `field_update.backend: word_com`、`fallback: none`、`require_fresh_results: true`、`export_pdf: true`；
+- 两个组件 `allow_sections: false`，分别设置 `component_id: cover/revision` 和 `section_role: cover/front_matter`；封面声明 `required_style_roles: [document_title, paragraph.normal, table.normal]`，修订页声明 `required_style_roles: [paragraph.normal, table.normal]`；
+- `toc.insertion_anchor: body_start` 与 `section.body_start_anchor: <T1 正文首锚点>` 必须指向同一位置，禁止继续使用 `auto`；
+- 启用 `section.page_numbering`：封面绑定 `component_id: cover` 且 `visible: false`，front matter 为 `lowerRoman/start: 1/visible: true`，正文为 `decimal/start: 1/visible: true`；
+- `header_footer.section_overrides` 使用稳定角色 `cover/front_matter/body`，三者均 `link_to_previous: false`，且 cover 设置 `suppress_page_fields: true`；不得用冲突的 index/role 混合覆盖；
+- `image.paragraph_height_policy: release_exact_for_inline`；只释放内联图片段落的 exact 行高，浮动图片保持原布局并进入复核；
+- `field_update.backend: word_com`、`fallback: none`、`require_fresh_results: true`、`timeout_seconds: 180`、`export_pdf: true`；
 - Provider thinking 固定为 `disabled`；该设置写入公开 Provider 配置而非 refinement 语义计划，派生配置/运行清单只记录非敏感枚举值；
 - `quality.render_pdf: true`、`quality.visual_regression: true`，所有完整性/字段/包损坏阻断项开启。
 
@@ -272,7 +276,7 @@ working/final/assisted/INT-<nnn>/styled.docx
 
 主尝试输出到 `working/02-strict-dry-run/baseline/`，使用仓库原始 runtime，只执行一次。退出 `0` 或 `3` 才进入 T4。
 
-命令执行器必须把该进程总超时固定为 `500s`，实时写 UTF-8 stdout/stderr 和 JSONL 心跳。Provider 请求元数据必须显示 `thinking_mode: disabled`；缺失或值不一致即停止，不接受生成的 AI 决策。
+命令执行器必须把该进程总超时固定为 `500s`，实时写 UTF-8 stdout/stderr；每 15 秒写一个 JSONL 心跳，并在剩余 60/30/10 秒写预算预警。Provider 请求元数据必须显示 `api_style: chat-completions` 和 `thinking_mode: disabled`；缺失或值不一致即停止，不接受生成的 AI 决策。
 
 退出 `1`/`4`、Provider 调用异常或缺少关键计划/复核产物时：
 
@@ -320,7 +324,7 @@ Apply 外层进程总超时同样固定为 `500s`；Word COM 子阶段建议上�
 
 ### T6 Test 结果只读校验
 
-1. 核对 `run_result.json`、发布状态、最终 DOCX、PDF、field/layout/visual/style/refinement/integrity/quality 报告一致。
+1. 核对 `run_result.json`、发布状态、最终 DOCX、PDF、field/layout/visual/style/refinement/quality 报告，以及 `pre_finalize_integrity_report.json`、`post_finalize_integrity_report.json`、综合完整性报告和 `workflow_events.jsonl` 一致；失败时还要核对 `failure_report.json` 是否保留最初异常链。
 2. 请求了 PDF 而 PDF 缺失时，即使总状态为通过也记录失败。
 3. 比较被接受的 Dry-run 与 Apply 的输入/模板/config/runtime hash、计划摘要、语义角色序列、style binding、operation 序列和可用 AI 决策 hash。任何无法解释的漂移记为失败，不重跑；runtime 不一致必须单独标记为不可完全复现。
 4. 按 `capability-coverage.csv` 核对每个计划 intent 都有成功、正确阻断或明确未执行记录；对每个实际执行 operation 反向找到唯一 intent，禁止未计划效果。

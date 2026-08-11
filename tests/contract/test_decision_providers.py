@@ -99,6 +99,40 @@ def test_dashscope_alias_uses_compatible_chat_json_mode(decision_request: Struct
     assert "store" not in calls[0]
 
 
+def test_chat_provider_disables_thinking_and_emits_safe_batch_events(decision_request: StructureDecisionRequest) -> None:
+    expected = RuleOnlyDecisionProvider().decide(decision_request)
+    calls = []
+    events = []
+
+    class Completions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            payload = {"decisions": [item.to_dict() for item in expected.decisions], "warnings": []}
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload, ensure_ascii=False)))])
+
+    provider = OpenAICompatibleProvider.from_config(
+        "openai-compatible",
+        {
+            "model": "deepseek-model",
+            "base_url": "https://api.deepseek.example/v1",
+            "batch_size": 1000,
+            "thinking_mode": "disabled",
+        },
+        client=SimpleNamespace(chat=SimpleNamespace(completions=Completions())),
+        environ={},
+        event_sink=events.append,
+    )
+
+    provider.decide(decision_request)
+
+    assert calls[0]["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert [item["event"] for item in events] == ["batch_started", "batch_completed"]
+    assert events[0]["thinking_mode"] == "disabled"
+    encoded = json.dumps(events, ensure_ascii=False)
+    assert "Authorization" not in encoded
+    assert "api_key" not in encoded.casefold()
+
+
 def test_provider_prompt_spells_out_complete_json_contract(decision_request: StructureDecisionRequest) -> None:
     prompt = build_provider_prompt(decision_request, decision_request.blocks[:2])
 

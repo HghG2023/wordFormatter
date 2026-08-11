@@ -29,7 +29,7 @@ Response 必须回传同一 `request_hash`，为每个 `must_decide` block 提�
 - `AgentSkillDecisionProvider`：未来 Agent Skill 的版本化调用信封；当前不进入 CLI 且默认禁用，启用后仍必须返回同一中立 Response。
 - `CompositeDecisionProvider`：混合模式组合主 Provider 与显式 permissive fallback。
 
-Provider 响应默认有 10 MiB 上限。OpenAI Responses 适配器默认 `store=False`；兼容 Chat 路径只发送标准 JSON Object 参数。JSON 或契约校验失败会在配置的重试次数内重新请求并补充格式纠正提示；最终仍失败时返回 `AI_PROVIDER_RESPONSE_INVALID`。`hybrid-permissive` 可显式回退 RuleOnly 并记录审计警告，`hybrid-strict` 不回退。密钥仅从环境读取，CLI 的 provider config 允许 `api_key_env` 名称但拒绝任何实际 secret/token/password 值。远程 `base_url` 必须使用 HTTPS，HTTP 仅允许回环地址。
+Provider 响应默认有 10 MiB 上限。OpenAI Responses 适配器默认 `store=False`；兼容 Chat 路径只发送标准 JSON Object 参数。`thinking_mode` 为 `enabled` 或 `disabled` 时，Chat Completions 通过 `extra_body.thinking.type` 传递；Responses 没有明确兼容映射，因此非默认值会返回配置错误。JSON 或契约校验失败会在配置的重试次数内重新请求并补充格式纠正提示；最终仍失败时返回 `AI_PROVIDER_RESPONSE_INVALID`。`hybrid-permissive` 可显式回退 RuleOnly 并记录审计警告，`hybrid-strict` 不回退。密钥仅从环境读取，CLI 的 provider config 允许 `api_key_env` 名称但拒绝任何实际 secret/token/password 值。远程 `base_url` 必须使用 HTTPS，HTTP 仅允许回环地址。批次事件只记录序号、块数、请求/响应字节数、重试、耗时、Provider、模型、API 风格和 thinking 枚举，不记录 prompt、响应正文或认证值。
 
 ## Resolver
 
@@ -37,6 +37,6 @@ Provider 输出不得直接进入 Tree Builder。首次识别后，系统先对�
 
 ## DeepSeek JSON Output
 
-DeepSeek 的 Chat Completions 兼容接口使用 `response_format={"type":"json_object"}`。该模式保证返回合法 JSON，但不自动强制业务字段齐全。按照 DeepSeek 官方 JSON Output 指南，Provider 提示会同时包含 JSON 指令、完整字段定义和目标 JSON 示例。
+DeepSeek 的 Chat Completions 兼容接口使用 `response_format={"type":"json_object"}`。严格测试需要关闭思考时还应配置 `thinking_mode: disabled`，请求等价携带 `extra_body={"thinking":{"type":"disabled"}}`。JSON Object 模式保证返回合法 JSON，但不自动强制业务字段齐全；Provider 提示仍会同时包含 JSON 指令、完整字段定义和目标 JSON 示例。
 
 每个批次在接受前执行完整中立契约校验，包括必填字段、来源 ID 覆盖、重复或未知 ID、允许角色、标题层级、置信度和理由码。契约失败时，下一次重试会收到具体缺失字段或来源 ID，而不是笼统的格式提示。最终仍失败时保持 `AI_PROVIDER_RESPONSE_INVALID`，不把不完整决策传入 Resolver。

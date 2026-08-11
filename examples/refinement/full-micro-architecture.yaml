@@ -41,6 +41,7 @@ refinement:
 
   toc:
     enabled: true
+    insertion_anchor: auto  # Derive body_start plus an exact section.body_start_anchor for generated TOC runs.
     levels: [1, 3]
     show_page_numbers: true
     hyperlinks: true
@@ -139,6 +140,7 @@ refinement:
     max_width_inches: 6.0
     min_effective_dpi: 150
     low_dpi_action: review
+    paragraph_height_policy: release_exact_for_inline
     presets:
       company: {alignment: center, space_before_pt: 6, space_after_pt: 6, keep_with_next: true}
       academic: {alignment: center, space_before_pt: 6, space_after_pt: 3, keep_with_next: true}
@@ -149,6 +151,13 @@ refinement:
     body_start_anchor: auto
     body_page_start: 1
     body_section_break: next_page
+    # Enable this structured policy only in a derived, document-specific profile
+    # that also declares a cover component and an exact body_start_anchor.
+    page_numbering:
+      enabled: false
+      cover: {component_id: cover, visible: false}
+      front_matter: {format: lowerRoman, start: 1, visible: true}
+      body: {format: decimal, start: 1, visible: true}
     page_setup:
       enabled: true
       apply_to: all
@@ -188,6 +197,8 @@ refinement:
     patterns:
       header: {default: 项目报告, even: 项目报告}
       footer: {default: '第 {PAGE} 页 / 共 {NUMPAGES} 页', first: '第 {PAGE} 页'}
+    # Prefer stable roles in derived profiles. Do not combine a conflicting
+    # legacy index and role in one override.
     section_overrides: []
 
   list_formatting:

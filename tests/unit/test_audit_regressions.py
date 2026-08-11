@@ -96,6 +96,36 @@ def test_no_space_chinese_headings_and_captions_reach_the_semantic_tree() -> Non
     assert all(node.metadata.get("target_node_id") for node in captions)
 
 
+def test_tree_preserves_all_bilingual_caption_bindings_for_one_object() -> None:
+    raw = RawDocument(
+        document_id="bilingual-caption",
+        items=[
+            RawItem("s1", "figure_container", order_index=0),
+            RawItem("s2", "paragraph", text="图 1 轨道坐标系", order_index=1),
+            RawItem("s3", "paragraph", text="Figure 1 Track coordinate system", order_index=2),
+        ],
+    )
+    resolved = {
+        "schema_version": "resolved-decisions-v1",
+        "request_hash": "sha256:test",
+        "decisions": [
+            {"source_id": "s1", "role": "figure.container", "confidence": 1.0},
+            {"source_id": "s2", "role": "caption.figure", "confidence": 1.0, "caption_binding": {"status": "bound", "target_source_id": "s1", "confidence": 0.99}},
+            {"source_id": "s3", "role": "caption.figure", "confidence": 1.0, "caption_binding": {"status": "bound", "target_source_id": "s1", "confidence": 0.98}},
+        ],
+        "audit_log": [],
+    }
+
+    tree = build_document_tree(resolved, raw)
+    figure = next(node for node in tree.nodes.values() if node.node_type == "figure")
+    captions = [tree.nodes[node_id] for node_id in figure.metadata["caption_node_ids"]]
+
+    assert [node.text for node in captions] == ["图 1 轨道坐标系", "Figure 1 Track coordinate system"]
+    assert figure.metadata["caption_node_id"] == captions[0].node_id
+    assert [node.metadata["caption_role"] for node in captions] == ["primary", "secondary"]
+    assert validate_document_tree(tree) == []
+
+
 def test_references_require_one_exact_target_node() -> None:
     raw, resolved = _resolved_chinese_fixture()
     references = ReferenceEngine().detect(build_document_tree(resolved, raw))
@@ -281,6 +311,8 @@ def test_early_input_failure_has_a_terminal_result_and_audit(tmp_path: Path) -> 
     audit_path = Path(result["artifacts"]["audit_log"])
     assert result_path.exists()
     assert audit_path.exists()
+    assert Path(result["artifacts"]["workflow_events"]).exists()
+    assert Path(result["artifacts"]["failure_report"]).exists()
     entries = from_json_file(audit_path)["entries"]
     assert any(item.get("stage") == "prepare" and item.get("status") == "failed" for item in entries)
     assert any(item.get("stage") == "workflow" and item.get("status") == "failed" for item in entries)
@@ -299,6 +331,10 @@ def test_invalid_compile_workspace_has_a_terminal_result(tmp_path: Path) -> None
     assert result["error"]["code"] == "WORKSPACE_INVALID"
     assert Path(result["artifacts"]["run_result"]).exists()
     assert Path(result["artifacts"]["audit_log"]).exists()
+    assert Path(result["artifacts"]["workflow_events"]).exists()
+    failure = from_json_file(result["artifacts"]["failure_report"])
+    assert failure["error"]["code"] == "WORKSPACE_INVALID"
+    assert failure["exception_chain"]
 
 
 def test_prepare_cli_returns_a_structured_failure_exit_code(tmp_path: Path) -> None:

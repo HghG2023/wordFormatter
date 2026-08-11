@@ -49,6 +49,7 @@ refinement:
     preserve_aspect_ratio: true
     min_effective_dpi: 150
     low_dpi_action: review
+    paragraph_height_policy: release_exact_for_inline
   formula: {enabled: true, numbering: chapter}
   typography:
     enabled: true

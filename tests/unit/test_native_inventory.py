@@ -67,6 +67,27 @@ def test_native_inventory_quarantines_unclosed_field(tmp_path: Path) -> None:
     assert any(item["code"] == "unclosed_complex_field" and item["blocking"] for item in inventory.high_risk_structures)
 
 
+def test_native_inventory_accepts_complex_field_without_result_separator(tmp_path: Path) -> None:
+    path = tmp_path / "no-separator.docx"
+    document = Document()
+    paragraph = document.add_paragraph()
+    run = paragraph.add_run()
+    run._r.append(_field_char("begin"))
+    instruction = OxmlElement("w:instrText")
+    instruction.text = " TC \\\"Heading entry\\\" \\\\l 1 "
+    run._r.append(instruction)
+    run._r.append(_field_char("end"))
+    document.save(path)
+
+    inventory = build_native_word_inventory(path)
+
+    assert len(inventory.fields) == 1
+    assert inventory.fields[0].field_type == "TC"
+    assert inventory.fields[0].separate_index is None
+    assert inventory.fields[0].broken is False
+    assert "missing_separate" not in inventory.fields[0].risk_flags
+
+
 def test_native_inventory_reads_enforced_protection_from_settings_part(tmp_path: Path) -> None:
     path = tmp_path / "protected.docx"
     document = Document()
