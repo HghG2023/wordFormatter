@@ -150,6 +150,9 @@ class TocOperationHandler:
                 ppr.append(pstyle)
                 keep_next = OxmlElement("w:keepNext")
                 ppr.append(keep_next)
+                if bool(value.get("page_break_before", True)):
+                    page_break = OxmlElement("w:pageBreakBefore")
+                    ppr.append(page_break)
                 heading.append(ppr)
                 run = OxmlElement("w:r")
                 text = OxmlElement("w:t")

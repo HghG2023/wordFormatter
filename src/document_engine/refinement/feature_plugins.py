@@ -689,7 +689,12 @@ class TocPlugin(BasePlugin):
                     source_ids=[fact["source_id"]],
                     effects=ExpectedEffects(style_changes=[heading_style]),
                     reason="Apply the exact template-owned TOC heading style or its configured fallback.",
-                    value={"semantic_role": heading_style, "keep_together": True, "keep_with_next": True},
+                    value={
+                        "semantic_role": heading_style,
+                        "keep_together": True,
+                        "keep_with_next": True,
+                        "page_break_before": bool(context.config.toc.get("page_break_before", True)),
+                    },
                     target_node_id=fact["node_id"],
                 ))
             switches = f'\\o "{int(levels[0])}-{int(levels[1])}"'
@@ -710,6 +715,7 @@ class TocPlugin(BasePlugin):
                     "position": "before" if fact.get("create_heading", False) else "after",
                     "create_heading": bool(fact.get("create_heading", False)),
                     "heading_text": "目录", "semantic_role": heading_style,
+                    "page_break_before": bool(context.config.toc.get("page_break_before", True)),
                 },
                 target_node_id=fact["node_id"],
             ))
@@ -857,7 +863,7 @@ class SectionPlugin(BasePlugin):
                     source_ids=[fact["source_id"]],
                     anchor="before",
                     effects=ExpectedEffects(
-                        section_delta=2, paragraph_delta=2,
+                        section_delta=2, paragraph_delta=0,
                         numbering_changes=["cover.hidden", "front.lower_roman", "body.decimal"],
                         enforcement="exact",
                     ),

@@ -38,7 +38,7 @@ This ordering means a micro operation cannot silently overwrite a template-owned
 | Domain | Template authority | Configured fallback or policy |
 |---|---|---|
 | Heading numbering | Reuses numbering inherited by the bound template heading style | `heading_numbering.fallback.levels.1..9` defines `number_format`, `level_text`, suffix, indentation, tabs, start and restart behavior |
-| TOC | Native TOC field and exact template TOC styles | `toc.level_style_roles` binds levels 1..9; `style_fallbacks.styles.toc.level_N` defines font, size, indentation, right tab and leader; `show_page_numbers` controls page-number output |
+| TOC | Native TOC field and exact template TOC styles | `toc.level_style_roles` binds levels 1..9; `style_fallbacks.styles.toc.level_N` defines font, size, indentation, right tab and leader; `show_page_numbers` controls page-number output; `page_break_before` starts a generated TOC on a fresh front-matter page |
 | Captions | Caption style for each semantic caption role | `caption.profiles.figure/table/formula` defines label, sequence, simple/chapter mode, separator, chapter level, number format, position, and style role; label text changes only when `rewrite_label: true`, while unsafe position mismatches remain review items |
 | Cross references | Existing valid fields are preserved | Uniquely resolved manual numbers become native `REF`; configured page references become `PAGEREF`; ambiguous or protected spans are preserved/reviewed |
 | Tables | Existing table style and widths are preserved by default | Named presets select borders (`preserve`, `grid`, `three_line`, `none`), alignment, fonts, header validation/repeat, cell margins, spacing and row-break policy |
@@ -83,6 +83,7 @@ For a cover, revision page and generated TOC, derive document-specific anchors a
 ```yaml
 toc:
   insertion_anchor: body_start
+  page_break_before: true
 front_matter:
   components:
     - {component_id: cover, section_role: cover, source_docx: cover.docx, position: document_start, allow_sections: false}
@@ -100,6 +101,8 @@ header_footer:
     - {role: front_matter, link_to_previous: false}
     - {role: body, link_to_previous: false}
 ```
+
+The cover/front-matter and front-matter/body section properties are attached to the existing boundary paragraphs instead of being emitted as standalone blank section-break paragraphs. This prevents a full-page component or an expanded TOC from turning the break marker itself into a visible blank page. If either boundary cannot be represented by an unambiguous body-level paragraph, strict execution blocks instead of guessing.
 
 ## Unified table preset
 

@@ -92,6 +92,7 @@ class RefinementConfig:
         "hyperlinks": True,
         "show_page_numbers": True,
         "insertion_anchor": "auto",
+        "page_break_before": True,
         "heading_style_role": "toc.heading",
         "level_style_roles": default_toc_style_roles(),
         "style_source": "template_or_fallback",
@@ -291,7 +292,7 @@ class RefinementConfig:
         for key in ("replace_manual_number", "hyperlink", "enable_pageref"):
             if not isinstance(self.cross_reference.get(key), bool):
                 raise ValueError(f"refinement.cross_reference.{key} must be boolean")
-        for key in ("insert_if_missing", "hyperlinks", "show_page_numbers"):
+        for key in ("insert_if_missing", "hyperlinks", "show_page_numbers", "page_break_before"):
             if not isinstance(self.toc.get(key), bool):
                 raise ValueError(f"refinement.toc.{key} must be boolean")
         for key in ("wide_table_landscape", "front_matter_roman_pages"):

@@ -54,6 +54,7 @@ def test_complete_public_refinement_profile_enables_every_safe_plugin() -> None:
     assert config.style_fallbacks["enabled"] is True
     assert config.style_fallbacks["template_first"] is True
     assert config.image["paragraph_height_policy"] == "release_exact_for_inline"
+    assert config.toc["page_break_before"] is True
     assert all(
         config.micro_typography["cleanup"][name]["enabled"] is False
         for name in ("spaces", "tabs", "blank_paragraphs")
@@ -202,11 +203,17 @@ def test_toc_before_body_and_three_section_region_handlers(tmp_path: Path) -> No
         value={
             "instruction": 'TOC \\o "1-3" \\h \\z \\u', "cached_result": "更新目录",
             "position": "before", "create_heading": True, "heading_text": "目录",
+            "page_break_before": True,
             "style_binding": {"style_id": "Title", "style_name": "Title"},
         },
     ), locator)
     assert toc.status == "success"
     assert toc.actual_effects["paragraph_delta"] == 2
+    generated_heading = next(
+        paragraph for paragraph in locator.document.paragraphs
+        if paragraph._p.get(qn("w:rsidR")) == "F0F0F0F5"
+    )
+    assert generated_heading.paragraph_format.page_break_before is True
 
     regions = execute_operation(_operation(
         "section.configure_regions", "regions", body_ref,
@@ -219,10 +226,21 @@ def test_toc_before_body_and_three_section_region_handlers(tmp_path: Path) -> No
         },
     ), locator)
     assert regions.status == "success"
-    assert regions.actual_effects == {"section_delta": 2, "paragraph_delta": 2}
+    assert regions.actual_effects == {"section_delta": 2, "paragraph_delta": 0, "layout_changed": True}
     assert [item["role"] for item in regions.actual_value["sections"]] == ["cover", "front_matter", "body"]
     assert regions.actual_value["sections"][1]["page_number_format"] == "lowerRoman"
     assert regions.actual_value["sections"][2]["page_number_format"] == "decimal"
+    imported_cover = next(paragraph for paragraph in locator.document.paragraphs if paragraph.text == "封面")
+    assert imported_cover._p.pPr.sectPr is not None
+    toc_field = next(
+        paragraph for paragraph in locator.document.paragraphs
+        if paragraph._p.get(qn("w:rsidR")) == "F0F0F0F1"
+    )
+    assert toc_field._p.pPr.sectPr is not None
+    assert not any(
+        paragraph._p.get(qn("w:rsidR")) in {"F0F0F0F2", "F0F0F0F6"}
+        for paragraph in locator.document.paragraphs
+    )
 
 
 def test_cover_suppresses_only_page_fields_and_unlinks_by_role(tmp_path: Path) -> None:

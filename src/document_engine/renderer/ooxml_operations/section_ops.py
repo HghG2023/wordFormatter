@@ -63,7 +63,7 @@ def _section_break_paragraph(section_properties: Any) -> Any:
     if break_type is None:
         break_type = OxmlElement("w:type")
         section_properties.insert(0, break_type)
-    break_type.set(qn("w:val"), "nextPage")
+        break_type.set(qn("w:val"), "nextPage")
     ppr.append(section_properties)
     paragraph.append(ppr)
     return paragraph
@@ -125,15 +125,16 @@ def _configure_regions(operation: Dict[str, Any], locator: SourceLocator):
     if final_section is None:
         raise SourceReferenceError("Document has no final section properties")
     before_body = body_start.getprevious()
-    after_cover = bookmark_end.getnext()
+    cover_boundary = bookmark_end.getprevious()
     if (
-        _marker_is(after_cover, "F0F0F0F6")
-        and _marker_is(before_body, "F0F0F0F2")
+        _paragraph_has_section(cover_boundary)
+        and _paragraph_has_section(before_body)
+        and _paragraph_page_numbering(before_body) == _numbering_tuple(value.get("front_matter", {}), "lowerRoman", 1)
         and _section_page_numbering(final_section) == _numbering_tuple(value.get("body", {}), "decimal", 1)
     ):
         return {
             "status": "reused", "roles": ["cover", "front_matter", "body"],
-        }, {"section_delta": 0, "paragraph_delta": 0}, [{"kind": "page_regions", "status": "reused"}]
+        }, {"section_delta": 0, "paragraph_delta": 0, "layout_changed": False}, [{"kind": "page_regions", "status": "reused"}]
 
     front = dict(value.get("front_matter") or {})
     body_policy = dict(value.get("body") or {})
@@ -144,18 +145,17 @@ def _configure_regions(operation: Dict[str, Any], locator: SourceLocator):
     _set_page_numbering(final_section, str(body_policy.get("format", "decimal")), max(1, int(body_policy.get("start", 1))))
     _set_break_type(cover_section, "next_page")
     _set_break_type(front_section, str(value.get("break_type", "next_page")))
-    cover_marker = _section_break_paragraph(cover_section)
-    cover_marker.set(qn("w:rsidR"), "F0F0F0F6")
-    body_marker = _section_break_paragraph(front_section)
-    body_marker.set(qn("w:rsidR"), "F0F0F0F2")
-    body.insert(body.index(bookmark_end) + 1, cover_marker)
-    body.insert(body.index(body_start), body_marker)
-    locator.register_generated(f"page-regions:{operation.get('operation_id')}", (cover_marker, body_marker))
+    _attach_section_properties(cover_boundary, cover_section, boundary_role="cover")
+    _attach_section_properties(before_body, front_section, boundary_role="front_matter")
+    locator.register_generated(
+        f"page-regions:{operation.get('operation_id')}",
+        (cover_section, front_section),
+    )
     sections = _section_role_inventory(locator)
     return {
         "status": "written", "roles": ["cover", "front_matter", "body"],
         "sections": sections,
-    }, {"section_delta": 2, "paragraph_delta": 2}, [{"kind": "page_regions", "status": "written", "sections": sections}]
+    }, {"section_delta": 2, "paragraph_delta": 0, "layout_changed": True}, [{"kind": "page_regions", "status": "written", "sections": sections}]
 
 
 def _numbering_tuple(value: Any, default_format: str, default_start: int) -> tuple[str, int]:
@@ -163,8 +163,31 @@ def _numbering_tuple(value: Any, default_format: str, default_start: int) -> tup
     return str(item.get("format", default_format)), max(1, int(item.get("start", default_start)))
 
 
-def _marker_is(element: Any, rsid: str) -> bool:
-    return element is not None and etree.QName(element).localname == "p" and element.get(qn("w:rsidR")) == rsid
+def _paragraph_has_section(element: Any) -> bool:
+    return (
+        element is not None
+        and etree.QName(element).localname == "p"
+        and any(etree.QName(node).localname == "sectPr" for node in element.iter())
+    )
+
+
+def _attach_section_properties(paragraph: Any, section_properties: Any, *, boundary_role: str) -> None:
+    if paragraph is None or etree.QName(paragraph).localname != "p":
+        raise SourceReferenceError(
+            "A deterministic section boundary must attach to a body-level paragraph",
+            details={"section_role": boundary_role},
+        )
+    ppr = next((child for child in paragraph if etree.QName(child).localname == "pPr"), None)
+    if ppr is None:
+        ppr = OxmlElement("w:pPr")
+        paragraph.insert(0, ppr)
+    existing = next((child for child in ppr if etree.QName(child).localname == "sectPr"), None)
+    if existing is not None:
+        raise SourceReferenceError(
+            "The deterministic section boundary already owns section properties",
+            details={"section_role": boundary_role},
+        )
+    ppr.append(section_properties)
 
 
 def _remove_page_numbering(section_properties: Any) -> None:

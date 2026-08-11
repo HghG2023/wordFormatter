@@ -45,6 +45,7 @@ refinement:
     levels: [1, 3]
     show_page_numbers: true
     hyperlinks: true
+    page_break_before: true  # A generated TOC starts on a fresh front-matter page.
     heading_style_role: toc.heading
     level_style_roles:
       '1': toc.level_1
