@@ -225,9 +225,17 @@ def test_hide_legacy_mathtype_control_preserves_instruction_and_is_idempotent(tm
     document = Document()
     paragraph = document.add_paragraph("Heading")
     instruction = "MACROBUTTON MTEditEquationSection2 公式章 (下一章) 节 1"
-    outer_runs = _field_runs(instruction, "", None)
+    outer_runs = _field_runs("MACROBUTTON MTEditEquationSection2", "", None)
+    argument_runs = []
+    for value in ("公式章", " (", "下一章", ") ", "节", " 1"):
+        run = OxmlElement("w:r")
+        text = OxmlElement("w:instrText")
+        text.set(qn("xml:space"), "preserve")
+        text.text = value
+        run.append(text)
+        argument_runs.append(run)
     nested_runs = _field_runs("SEQ MathTypeSection \\* ARABIC", "3", None)
-    for run in [*outer_runs[:3], *nested_runs, *outer_runs[3:]]:
+    for run in [*outer_runs[:2], *argument_runs, *nested_runs, outer_runs[-1]]:
         paragraph._p.append(run)
     document.save(path)
     locator = SourceLocator(path)
@@ -252,9 +260,10 @@ def test_hide_legacy_mathtype_control_preserves_instruction_and_is_idempotent(tm
     after_instruction = "".join(
         locator.document.paragraphs[0]._p.xpath(".//w:instrText/text()")
     )
-    field_runs = [
-        run for run in locator.document.paragraphs[0]._p.xpath("./w:r")
-        if run.xpath(".//w:fldChar | .//w:instrText")
+    instruction_runs = [
+        (run, "".join(run.xpath(".//w:instrText/text()")))
+        for run in locator.document.paragraphs[0]._p.xpath("./w:r")
+        if run.xpath(".//w:instrText")
     ]
     assert result.status == "success"
     assert result.actual_value["status"] == "written"
@@ -262,7 +271,9 @@ def test_hide_legacy_mathtype_control_preserves_instruction_and_is_idempotent(tm
     assert reused.actual_value["status"] == "reused"
     assert before_instruction == after_instruction
     assert "SEQ MathTypeSection" in after_instruction
-    assert field_runs and all(run.xpath("./w:rPr/w:vanish") for run in field_runs)
+    assert not next(run for run, text in instruction_runs if "MACROBUTTON" in text).xpath("./w:rPr/w:vanish")
+    assert all(run.xpath("./w:rPr/w:vanish") for run, text in instruction_runs if text in {"公式章", " (", "下一章", ") ", "节", " 1"})
+    assert not next(run for run, text in instruction_runs if "SEQ MathTypeSection" in text).xpath("./w:rPr/w:vanish")
 
 
 def test_toc_before_body_and_three_section_region_handlers(tmp_path: Path) -> None:

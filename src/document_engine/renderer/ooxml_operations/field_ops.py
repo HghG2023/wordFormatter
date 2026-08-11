@@ -105,6 +105,7 @@ def _hide_complex_field_runs(paragraph: Any, requested_instruction: str) -> Dict
     depth = 0
     start: int | None = None
     instruction_parts: list[str] = []
+    instruction_entries: list[tuple[Any, str]] = []
     matching_fields = 0
     changed_runs = 0
     for index, run in enumerate(runs):
@@ -116,6 +117,7 @@ def _hide_complex_field_runs(paragraph: Any, requested_instruction: str) -> Dict
                     if depth == 0:
                         start = index
                         instruction_parts = []
+                        instruction_entries = []
                     depth += 1
                 elif field_char_type == "end":
                     if depth <= 0:
@@ -125,12 +127,15 @@ def _hide_complex_field_runs(paragraph: Any, requested_instruction: str) -> Dict
                         instruction = " ".join("".join(instruction_parts).split())
                         if instruction == requested_instruction:
                             matching_fields += 1
-                            for field_run in runs[start:index + 1]:
-                                changed_runs += _set_run_hidden(field_run)
+                            for argument_run in _legacy_mathtype_argument_runs(instruction_entries):
+                                changed_runs += _set_run_hidden(argument_run)
                         start = None
                         instruction_parts = []
+                        instruction_entries = []
             elif local_name == "instrText" and depth == 1 and start is not None:
-                instruction_parts.append(str(node.text or ""))
+                text = str(node.text or "")
+                instruction_parts.append(text)
+                instruction_entries.append((run, text))
     if depth != 0:
         raise SourceReferenceError("The legacy MathType control field is not structurally closed")
     if matching_fields == 0:
@@ -143,7 +148,33 @@ def _hide_complex_field_runs(paragraph: Any, requested_instruction: str) -> Dict
         "matching_field_count": matching_fields,
         "changed_run_count": changed_runs,
         "instruction_preserved": True,
+        "nested_fields_preserved": True,
     }
+
+
+def _legacy_mathtype_argument_runs(entries: list[tuple[Any, str]]) -> list[Any]:
+    raw_instruction = "".join(text for _, text in entries)
+    match = re.match(r"^\s*MACROBUTTON\s+MTEditEquationSection2(?:\s+|$)", raw_instruction, re.IGNORECASE)
+    if match is None:
+        raise SourceReferenceError("The legacy MathType control instruction is not structurally recognizable")
+    boundary = match.end()
+    cursor = 0
+    first_argument_entry = len(entries)
+    for entry_index, (_, text) in enumerate(entries):
+        cursor += len(text)
+        if cursor < boundary:
+            continue
+        if raw_instruction[boundary:cursor].strip():
+            raise SourceReferenceError(
+                "The legacy MathType command and visible arguments share one instruction run",
+                details={"reason": "unsafe_instruction_run_boundary"},
+            )
+        first_argument_entry = entry_index + 1
+        break
+    argument_runs = list(dict.fromkeys(run for run, _ in entries[first_argument_entry:]))
+    if not argument_runs:
+        raise SourceReferenceError("The legacy MathType control has no independently hideable argument runs")
+    return argument_runs
 
 
 def _set_run_hidden(run: Any) -> int:
