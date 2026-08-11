@@ -229,9 +229,19 @@ class StructureDecisionResponse:
                 raise DecisionContractError("Level is not allowed for this role.", details=decision.to_dict())
             if request:
                 block = request_blocks[decision.source_id]
-                allowed = set(block.get("allowed_roles", request.allowed_roles))
+                allowed_roles = list(dict.fromkeys(str(item) for item in block.get("allowed_roles", request.allowed_roles)))
+                allowed = set(allowed_roles)
                 if decision.role not in allowed:
-                    raise DecisionContractError("Role is not allowed for source block.", details=decision.to_dict())
+                    raise DecisionContractError(
+                        "Role is not allowed for source block.",
+                        details={
+                            "source_id": decision.source_id,
+                            "role": decision.role,
+                            "level": decision.level,
+                            "allowed_roles": allowed_roles,
+                            "object_kind": str(block.get("object_kind", "")),
+                        },
+                    )
                 raw_type = str(block.get("object_kind", ""))
                 if raw_type and raw_type not in definition.accepted_raw_types:
                     raise DecisionContractError(

@@ -399,20 +399,34 @@ class CaptionPlugin(BasePlugin):
             group.sort(key=lambda item: _source_order(str(item["source_id"])))
             numbers = {_number(str(item["cached_result"])) for item in group}
             caption_types = {str(item["caption_type"]) for item in group}
-            if len(numbers) != 1 or len(caption_types) != 1:
+            if len(caption_types) != 1:
                 plan.review_items.append(self._review(
                     "caption_group_inconsistent",
-                    "Captions bound to one object disagree on number or object type.",
+                    "Captions bound to one object disagree on object type.",
                     source_ids=[str(item["source_id"]) for item in group],
                     object_id=object_id,
                     blocking=bool(context.config.strict),
                     details={"numbers": sorted(numbers), "caption_types": sorted(caption_types)},
                 ))
                 continue
+            primary_cached_result = str(group[0]["cached_result"])
+            if len(numbers) != 1:
+                plan.review_items.append(self._review(
+                    "caption_manual_number_converged",
+                    "Conflicting manual numbers in one multilingual caption group will converge on the primary caption's native field.",
+                    source_ids=[str(item["source_id"]) for item in group],
+                    object_id=object_id,
+                    blocking=False,
+                    details={
+                        "primary_number": _number(primary_cached_result),
+                        "original_numbers": sorted(numbers),
+                    },
+                ))
             for index, fact in enumerate(group):
                 fact["number_owner"] = index == 0
                 fact["caption_group_size"] = len(group)
                 fact["caption_group_index"] = index
+                fact["primary_cached_result"] = primary_cached_result
         for fact in [item for group in grouped.values() for item in group if "number_owner" in item]:
             profiles = dict(context.config.caption.get("profiles", {}))
             profile = dict(profiles.get(fact["caption_type"], {}))
@@ -447,7 +461,7 @@ class CaptionPlugin(BasePlugin):
                 value={
                     "components": components,
                     "instruction": f"REF {fact['bookmark_name']} \\h",
-                    "cached_result": fact["cached_result"],
+                    "cached_result": fact["cached_result"] if fact["number_owner"] else fact["primary_cached_result"],
                     "sequence": sequence,
                     "bookmark_name": fact["bookmark_name"],
                     "profile": profile,

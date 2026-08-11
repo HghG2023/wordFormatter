@@ -362,6 +362,7 @@ class OpenAICompatibleProvider:
             except (json.JSONDecodeError, DecisionContractError) as exc:
                 last_error = exc
                 if attempt < self.max_retries:
+                    safe_details = _safe_contract_details(exc)
                     self._emit(
                         "batch_retry",
                         "retrying",
@@ -371,6 +372,9 @@ class OpenAICompatibleProvider:
                         request_bytes=request_bytes,
                         retry_index=attempt + 1,
                         error_type=type(exc).__name__,
+                        error_code=getattr(exc, "code", None),
+                        source_ids=_contract_source_ids(safe_details),
+                        contract_details=safe_details or None,
                     )
                     time.sleep(min(0.25 * (2**attempt), 1.0))
             except Exception as exc:  # SDK-specific exceptions stay inside this adapter.
@@ -387,6 +391,7 @@ class OpenAICompatibleProvider:
                         error_type=type(exc).__name__,
                     )
                     time.sleep(min(0.25 * (2**attempt), 1.0))
+        safe_details = _safe_contract_details(last_error)
         self._emit(
             "batch_failed",
             "failed",
@@ -397,12 +402,19 @@ class OpenAICompatibleProvider:
             retry_index=self.max_retries,
             duration_ms=round((time.perf_counter() - started) * 1000, 3),
             error_type=type(last_error).__name__ if last_error else "unknown",
+            error_code=getattr(last_error, "code", None),
+            source_ids=_contract_source_ids(safe_details),
+            contract_details=safe_details or None,
         )
         raise DocumentEngineError(
             f"{self.provider_type} decision request failed or returned an invalid response.",
             code="AI_PROVIDER_RESPONSE_INVALID",
             category="provider",
-            details={"error_type": type(last_error).__name__ if last_error else "unknown"},
+            details={
+                "error_type": type(last_error).__name__ if last_error else "unknown",
+                "error_code": getattr(last_error, "code", None),
+                "contract_details": safe_details,
+            },
         ) from last_error
 
     def _call_api(self, prompt: str) -> str:
@@ -528,6 +540,31 @@ def _retry_correction(error: Exception | None) -> str:
         "confidence, reason_codes, and alternatives. Use null for non-heading level, [] for no alternatives, "
         "and [] for no warnings. Include exactly one decision for every required input source_id."
     )
+
+
+def _safe_contract_details(error: Exception | None) -> dict[str, Any]:
+    """Keep actionable contract coordinates without persisting provider text."""
+
+    if not isinstance(error, DecisionContractError):
+        return {}
+    details = error.details or {}
+    allowed = {
+        "source_id", "role", "level", "allowed_roles", "object_kind",
+        "missing_fields", "unknown_source_ids", "missing_source_ids",
+        "expected", "actual",
+    }
+    return {key: details[key] for key in allowed if key in details}
+
+
+def _contract_source_ids(details: Mapping[str, Any]) -> list[str]:
+    source_ids: list[str] = []
+    if details.get("source_id"):
+        source_ids.append(str(details["source_id"]))
+    for key in ("unknown_source_ids", "missing_source_ids"):
+        value = details.get(key, [])
+        if isinstance(value, list):
+            source_ids.extend(str(item) for item in value if str(item))
+    return list(dict.fromkeys(source_ids))
 
 
 def _chat_output_text(response: Any) -> str | None:

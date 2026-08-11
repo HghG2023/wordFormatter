@@ -55,3 +55,50 @@ def test_multiple_document_titles_are_reported_for_review() -> None:
     assert len(titles) == 2
     assert all("document_title_conflict" in item["review_reasons"] for item in titles)
     assert any(item.get("code") == "TITLE_CONFLICT" for item in resolved["audit_log"])
+
+
+def test_numbered_long_prose_is_not_strong_heading_evidence() -> None:
+    text = (
+        "1.转子动力学响应分析方面，学者们多从临界转速预测、振动模态分析以及疲劳寿命预测方面入手，"
+        "取得较大进展。尤其以参数化建模技术发展迅速，为正文中的技术分析提供依据。"
+    )
+    report = {
+        "document_id": "doc_numbered_prose",
+        "blocks": [{
+            "source_id": "src_000001",
+            "object_kind": "paragraph",
+            "text": text,
+            "style_features": {},
+            "layout_features": {},
+            "content_features": {"ends_with_sentence_punctuation": True},
+            "relative_position": 0.5,
+        }],
+    }
+
+    evidence = generate_rule_evidence(report)["evidence"]
+
+    assert not any(item["rule_id"] == "explicit_heading_pattern" for item in evidence)
+    body = next(item for item in evidence if item["rule_id"] == "numbered_paragraph_prefix")
+    assert body["supports_role"] == "paragraph.normal"
+    assert body["details"]["suggested_heading_level"] == 1
+
+
+def test_short_numbered_title_remains_strong_heading_evidence() -> None:
+    report = {
+        "document_id": "doc_numbered_heading",
+        "blocks": [{
+            "source_id": "src_000001",
+            "object_kind": "paragraph",
+            "text": "1.4 课题主要研究内容与待解决的问题",
+            "style_features": {},
+            "layout_features": {},
+            "content_features": {"ends_with_sentence_punctuation": False},
+            "relative_position": 0.5,
+        }],
+    }
+
+    evidence = generate_rule_evidence(report)["evidence"]
+
+    heading = next(item for item in evidence if item["rule_id"] == "explicit_heading_pattern")
+    assert heading["supports_role"] == "heading.level_2"
+    assert heading["weight"] == 0.96

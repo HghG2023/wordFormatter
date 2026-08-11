@@ -319,8 +319,8 @@ def test_fresh_caption_zero_chapter_is_a_semantic_blocker(tmp_path: Path) -> Non
 def test_bilingual_caption_plan_uses_one_seq_and_one_ref() -> None:
     raw = RawDocument(document_id="bilingual", items=[
         RawItem("src_000001", "figure_container", order_index=0),
-        RawItem("src_000002", "paragraph", text="图 1 坐标系", order_index=1),
-        RawItem("src_000003", "paragraph", text="Figure 1 Coordinate system", order_index=2),
+        RawItem("src_000002", "paragraph", text="图 3-6 坐标系", order_index=1),
+        RawItem("src_000003", "paragraph", text="Figure 3-3 Coordinate system", order_index=2),
     ])
     resolved = {
         "schema_version": "resolved-decisions-v1", "request_hash": "sha256:test", "audit_log": [],
@@ -337,7 +337,7 @@ def test_bilingual_caption_plan_uses_one_seq_and_one_ref() -> None:
             visible_text=text, normalized_text=text, text_hash="sha256:text", structural_fingerprint="sha256:structure",
         )
         for index, (source_id, text) in enumerate((
-            ("src_000002", "图 1 坐标系"), ("src_000003", "Figure 1 Coordinate system"),
+            ("src_000002", "图 3-6 坐标系"), ("src_000003", "Figure 3-3 Coordinate system"),
         ))
     ])
     registry = ObjectRegistry.build(tree, inventory)
@@ -357,6 +357,11 @@ def test_bilingual_caption_plan_uses_one_seq_and_one_ref() -> None:
     assert field_intents[0].expected_effects.bookmark_delta == 1
     assert field_intents[1].expected_effects.field_delta == {"REF": 1}
     assert field_intents[1].rollback_group == field_intents[0].rollback_group
+    assert field_intents[0].value["cached_result"] == "3-6"
+    assert field_intents[1].value["cached_result"] == "3-6"
+    assert field_intents[1].preconditions["expected_text"] == "3-3"
+    review = next(item for item in plan.review_items if item.code == "caption_manual_number_converged")
+    assert review.blocking is False
 
 
 def test_heading_number_migration_is_atomic_and_protected_fields_block(tmp_path: Path) -> None:

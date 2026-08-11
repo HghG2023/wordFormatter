@@ -92,7 +92,19 @@ def generate_rule_evidence(feature_report: Dict[str, Any]) -> Dict[str, Any]:
 
         level = _heading_level(text, style)
         if level:
-            add(source_id, "explicit_heading_pattern", f"heading.level_{level}", 0.96, level=level, matched_text=text[:80])
+            numbered_prose = bool(content.get("ends_with_sentence_punctuation")) or len(text) > 80
+            if numbered_prose:
+                add(
+                    source_id,
+                    "numbered_paragraph_prefix",
+                    "paragraph.normal",
+                    0.90,
+                    suggested_heading_level=level,
+                    matched_text=text[:80],
+                    text_length=len(text),
+                )
+            else:
+                add(source_id, "explicit_heading_pattern", f"heading.level_{level}", 0.96, level=level, matched_text=text[:80])
         outline_level = layout.get("outline_level")
         numbering_level = layout.get("numbering_level")
         if isinstance(outline_level, int) and 0 <= outline_level <= 5:
