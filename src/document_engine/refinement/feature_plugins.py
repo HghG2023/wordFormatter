@@ -1281,11 +1281,26 @@ class HeaderFooterPlugin(BasePlugin):
         # executing operations.  Keep an intent even when there is no explicit
         # content override so that relationship/media changes remain declared
         # and auditable instead of happening outside the plan.
-        section_count = max(1, int(context.inventory.counts.get("sections", 1)))
-        field_types = {
-            field_type: count * section_count
-            for field_type, count in _header_footer_token_counts(settings).items()
-        }
+        page_numbering = context.config.section.get("page_numbering", {})
+        if bool(page_numbering.get("enabled", False)):
+            field_types: dict[str, int] = {}
+            for role in ("cover", "front_matter", "body"):
+                role_settings = _header_footer_settings_for_role(settings, role)
+                role_counts = _header_footer_token_counts(role_settings)
+                if bool(role_settings.get("suppress_page_fields", False)):
+                    role_counts = {
+                        field_type: count
+                        for field_type, count in role_counts.items()
+                        if field_type not in {"PAGE", "NUMPAGES", "SECTIONPAGES"}
+                    }
+                for field_type, count in role_counts.items():
+                    field_types[field_type] = field_types.get(field_type, 0) + count
+        else:
+            section_count = max(1, int(context.inventory.counts.get("sections", 1)))
+            field_types = {
+                field_type: count * section_count
+                for field_type, count in _header_footer_token_counts(settings).items()
+            }
         plan.intents.append(self._intent(
             action="header_footer.set_page_fields",
             domain="header_footer",
@@ -1615,3 +1630,19 @@ def _header_footer_token_counts(value: dict[str, Any]) -> dict[str, int]:
                 for field_type in re.findall(r"\{(PAGE|NUMPAGES|SECTIONPAGES|STYLEREF)(?::[^{}]+)?\}", str(pattern)):
                     counts[field_type] = counts.get(field_type, 0) + 1
     return counts
+
+
+def _header_footer_settings_for_role(value: dict[str, Any], role: str) -> dict[str, Any]:
+    result = {key: item for key, item in value.items() if key != "section_overrides"}
+    for override in value.get("section_overrides", []):
+        if not isinstance(override, dict) or str(override.get("role", "")) != role:
+            continue
+        for key, item in override.items():
+            if key == "patterns" and isinstance(item, dict):
+                merged = dict(result.get("patterns") or {})
+                for story, patterns in item.items():
+                    merged[story] = {**dict(merged.get(story) or {}), **dict(patterns or {})}
+                result["patterns"] = merged
+            elif key not in {"index", "role"}:
+                result[key] = item
+    return result

@@ -60,6 +60,8 @@ class HeaderFooterOperationHandler:
                     pattern = story_patterns.get(variant) if isinstance(story_patterns, dict) else None
                     if pattern is None:
                         continue
+                    if bool(settings.get("suppress_page_fields", False)) and _pattern_has_page_fields(pattern):
+                        continue
                     paragraph = story.paragraphs[0] if story.paragraphs else story.add_paragraph()
                     requested = str(pattern)
                     current = _paragraph_pattern(paragraph._p)
@@ -187,6 +189,10 @@ def _suppress_page_fields(paragraph: Any) -> dict[str, int]:
             continue
         index = end_index + 1
     return removed
+
+
+def _pattern_has_page_fields(pattern: Any) -> bool:
+    return bool(re.search(r"\{(?:PAGE|NUMPAGES|SECTIONPAGES)(?::[^{}]+)?\}", str(pattern), re.IGNORECASE))
 
 
 def _write_pattern(paragraph: Any, pattern: str) -> None:

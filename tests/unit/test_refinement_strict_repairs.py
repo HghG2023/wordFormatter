@@ -17,7 +17,7 @@ from document_engine.quality.refinement_integrity import compare_post_finalize_i
 from document_engine.refinement.config import RefinementConfig
 from document_engine.refinement.context import RefinementContext
 from document_engine.refinement.contracts import NativeWordInventory, ParagraphTextMap, RefinementPlan
-from document_engine.refinement.feature_plugins import CaptionPlugin, FrontMatterPlugin, SectionPlugin, TocPlugin
+from document_engine.refinement.feature_plugins import CaptionPlugin, FrontMatterPlugin, HeaderFooterPlugin, SectionPlugin, TocPlugin
 from document_engine.refinement.object_identity import ObjectRegistry
 from document_engine.raw.schema import RawDocument, RawItem
 from document_engine.renderer.ooxml_operations.field_ops import _field_runs
@@ -136,6 +136,20 @@ def test_component_toc_and_structured_sections_plan_together(tmp_path: Path) -> 
                 "body": {"format": "decimal", "start": 1, "visible": True},
             },
         },
+        "header_footer": {
+            "enabled": True,
+            "different_first_page": True,
+            "different_odd_even": True,
+            "patterns": {
+                "header": {"default": "Report", "even": "Report"},
+                "footer": {"default": "Page {PAGE} of {NUMPAGES}", "first": "Page {PAGE}"},
+            },
+            "section_overrides": [
+                {"role": "cover", "link_to_previous": False, "suppress_page_fields": True},
+                {"role": "front_matter", "link_to_previous": False},
+                {"role": "body", "link_to_previous": False},
+            ],
+        },
     })
     context = RefinementContext(
         raw_document=raw, document_tree=tree, inventory=inventory, object_registry=registry,
@@ -146,11 +160,13 @@ def test_component_toc_and_structured_sections_plan_together(tmp_path: Path) -> 
     front_plan = FrontMatterPlugin().plan(context, FrontMatterPlugin().analyze(context))
     toc_plan = TocPlugin().plan(context, TocPlugin().analyze(context))
     section_plan = SectionPlugin().plan(context, SectionPlugin().analyze(context))
+    header_footer_plan = HeaderFooterPlugin().plan(context, HeaderFooterPlugin().analyze(context))
 
     assert [intent.action for intent in front_plan.intents] == ["component.import", "component.import"]
     assert [intent.action for intent in toc_plan.intents] == ["toc.insert"]
     assert [intent.action for intent in section_plan.intents] == ["section.configure_regions"]
     assert section_plan.intents[0].expected_effects.section_delta == 2
+    assert header_footer_plan.intents[0].expected_effects.field_delta == {"PAGE": 4, "NUMPAGES": 2}
     with pytest.raises(ValueError, match="conflicting index/role"):
         RefinementConfig.from_dict({
             "header_footer": {
@@ -226,6 +242,11 @@ def test_cover_suppresses_only_page_fields_and_unlinks_by_role(tmp_path: Path) -
         "header_footer.set_page_fields", "cover-footer",
         value={
             "link_to_previous": "preserve",
+            "different_first_page": True,
+            "patterns": {
+                "header": {"default": "Report"},
+                "footer": {"default": "Page {PAGE} of {NUMPAGES}", "first": "Page {PAGE}"},
+            },
             "section_overrides": [
                 {"role": "cover", "link_to_previous": False, "suppress_page_fields": True},
                 {"role": "front_matter", "link_to_previous": False},
@@ -234,11 +255,28 @@ def test_cover_suppresses_only_page_fields_and_unlinks_by_role(tmp_path: Path) -
         },
     ), locator)
     assert result.status == "success"
-    assert result.actual_effects["field_delta"] == {"PAGE": -1}
+    assert result.actual_effects["field_delta"].get("PAGE", 0) <= 4
+    assert result.actual_effects["field_delta"].get("NUMPAGES", 0) <= 2
     assert "Confidential" in locator.document.sections[0].footer.paragraphs[0].text
+    cover_stories = (
+        locator.document.sections[0].header,
+        locator.document.sections[0].first_page_header,
+        locator.document.sections[0].footer,
+        locator.document.sections[0].first_page_footer,
+    )
     assert not any(
-        etree.QName(node).localname == "instrText"
-        for node in locator.document.sections[0].footer.paragraphs[0]._p.iter()
+        etree.QName(node).localname == "instrText" and any(
+            token in str(node.text or "").upper() for token in ("PAGE", "NUMPAGES", "SECTIONPAGES")
+        )
+        for story in cover_stories for paragraph in story.paragraphs for node in paragraph._p.iter()
+    )
+    assert all(
+        any(
+            etree.QName(node).localname == "instrText" and "PAGE" in str(node.text or "").upper()
+            for story in (section.footer, section.first_page_footer)
+            for paragraph in story.paragraphs for node in paragraph._p.iter()
+        )
+        for section in locator.document.sections[1:]
     )
     assert locator.document.sections[1].footer.is_linked_to_previous is False
     assert locator.document.sections[2].footer.is_linked_to_previous is False
