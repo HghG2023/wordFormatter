@@ -27,8 +27,7 @@ from document_engine.utils.json_io import from_json_file, to_json_file
 from document_engine.contracts.job_manifest import EngineConfig
 from document_engine.input.package_inventory import inspect_docx_package
 from document_engine.template.style_catalog import build_style_catalog
-from document_engine.template.style_binding_resolver import PARAGRAPH_ROLES, TABLE_ROLES
-from document_engine.template.validator import validate_template_profile
+from document_engine.template.validator import validate_template_coverage
 from document_engine.workflow.compile import compile_workspace
 from document_engine.workflow.prepare import prepare_document
 from document_engine.workflow.process import process_document
@@ -190,6 +189,10 @@ def build_parser() -> argparse.ArgumentParser:
     validate_template.add_argument("--template-type", choices=["auto", "docx-template", "docx-bundle", "json-profile", "template-uid"], default="auto")
     validate_template.add_argument("--template-repository", default="template_repository")
     validate_template.add_argument("--input-docx", help="Required for a JSON profile to validate styles against a target DOCX.")
+    validate_template.add_argument(
+        "--refinement-profile",
+        help="Optional UTF-8 YAML/JSON profile used to prove fallback coverage for non-core styles.",
+    )
 
     inspect_docx = subparsers.add_parser("inspect-docx", help="Validate and inventory a DOCX package without modifying it.")
     inspect_docx.add_argument("--input", required=True)
@@ -237,33 +240,47 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "validate-template":
         bundle = load_template_bundle(args.template, template_type=args.template_type, template_repository=args.template_repository)
-        profile_issues = validate_template_profile(bundle.profile)
         catalog_source = bundle.template_docx or (Path(args.input_docx) if args.input_docx else None)
         if catalog_source is None:
             parser.error("validate-template with a JSON profile requires --input-docx")
         catalog = build_style_catalog(catalog_source, template_uid=bundle.template_uid)
-        binding_issues = []
-        for semantic_role, candidate in sorted(bundle.profile.styles.items()):
-            if semantic_role not in PARAGRAPH_ROLES | TABLE_ROLES:
-                continue
-            expected_type = "table" if semantic_role in TABLE_ROLES else "paragraph"
-            if catalog.resolve_unique(candidate, expected_type) is None:
-                binding_issues.append(
-                    {
-                        "code": "TEMPLATE_STYLE_MISSING",
-                        "semantic_role": semantic_role,
-                        "candidate": candidate,
-                        "expected_type": expected_type,
-                    }
+        refinement = None
+        if args.refinement_profile:
+            try:
+                refinement = RefinementConfig.load(args.refinement_profile, strict=True)
+            except Exception as exc:
+                issue = {
+                    "severity": "error",
+                    "code": "invalid_refinement_profile",
+                    "message": str(exc),
+                    "path": str(Path(args.refinement_profile).resolve()),
+                }
+                result = validate_template_coverage(
+                    bundle.profile,
+                    catalog,
+                    anchor_mapping=bundle.anchor_mapping,
                 )
-        result = {
-            "valid": not profile_issues and not binding_issues,
-            "profile_issues": profile_issues,
-            "binding_issues": binding_issues,
-            "style_catalog": catalog.to_dict(),
-        }
+                result["status"] = "blocked"
+                result["valid"] = False
+                result["optional_issues"].append(issue)
+                result["profile_issues"].append(issue)
+                result["refinement_coverage"].update({
+                    "provided": True,
+                    "enabled": False,
+                    "style_fallbacks_enabled": False,
+                })
+                result["refinement_profile"] = str(Path(args.refinement_profile).resolve())
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                return 4
+        result = validate_template_coverage(
+            bundle.profile,
+            catalog,
+            anchor_mapping=bundle.anchor_mapping,
+            refinement=refinement,
+        )
+        result["refinement_profile"] = str(Path(args.refinement_profile).resolve()) if args.refinement_profile else None
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0 if result["valid"] else 4
+        return _exit_code(result.get("status"))
     if args.command == "compile":
         result = compile_workspace(args.workspace, decision_response_path=args.decision_response)
         _print_result(result, machine=True)

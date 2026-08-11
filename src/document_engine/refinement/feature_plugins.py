@@ -948,24 +948,6 @@ class TechnicalContentPlugin(BasePlugin):
                 value={"semantic_role": "paragraph.code", "keep_together": True},
                 target_node_id=fact["node_id"],
             ))
-            if fact["upgrade_manual"]:
-                plan.intents.append(self._intent(
-                    action="text.replace_span",
-                    domain="typography",
-                    object_id=fact["object_id"],
-                    source_ids=[fact["source_id"]],
-                    anchor="replace_span",
-                    span=TextSpan.from_value(fact["text_span"]),
-                    effects=ExpectedEffects(
-                        literal_business_text_change_allowed=True,
-                        generated_text_classification="native_heading_numbering_migration",
-                        enforcement="exact",
-                    ),
-                    reason="Remove a proven-equivalent manual heading prefix after native numbering is registered.",
-                    value={"text": "", "expected_text": fact["manual_prefix"]},
-                    target_node_id=fact["node_id"],
-                    preconditions={"expected_text": fact["manual_prefix"]},
-                ))
         return plan
 
 

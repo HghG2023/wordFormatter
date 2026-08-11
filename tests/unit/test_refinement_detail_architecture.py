@@ -11,7 +11,12 @@ from document_engine.input.package_inventory import inspect_docx_package
 from document_engine.quality.refinement_integrity import compare_refinement_integrity
 from document_engine.refinement.config import RefinementConfig
 from document_engine.refinement.contracts import ExpectedEffects, FeatureFindings, RefinementIntent, RefinementPlan, TextSpan
-from document_engine.refinement.feature_plugins import CrossReferencePlugin, _PAGE_REFERENCE_PATTERNS
+from document_engine.refinement.feature_plugins import (
+    CrossReferencePlugin,
+    TechnicalContentPlugin,
+    _PAGE_REFERENCE_PATTERNS,
+    default_plugins,
+)
 from document_engine.refinement.micro_typography.profiles.defaults import default_micro_typography_config
 from document_engine.renderer.fallback_styles import ensure_configured_fallback_styles
 from document_engine.renderer.operation_executor import execute_operation
@@ -23,6 +28,7 @@ from document_engine.tree.schema import DocumentNode, DocumentTree
 
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _operation(name: str, identifier: str, source_ref=None, *, value=None, span=None):
@@ -77,6 +83,55 @@ def test_detailed_defaults_and_custom_table_preset_resolve_to_micro_profile() ->
     assert explicit_micro.micro_typography["table_defaults"]["border_preset"] == "preserve"
     letter = RefinementConfig.from_dict({"section": {"page_setup": {"paper": "Letter"}}})
     assert (letter.section["page_setup"]["width_twips"], letter.section["page_setup"]["height_twips"]) == (12240, 15840)
+
+
+def test_full_micro_architecture_selects_every_registered_feature_safely() -> None:
+    config = RefinementConfig.load(ROOT / "examples" / "refinement" / "full-micro-architecture.yaml", strict=True)
+    plugin_names = {plugin.name for plugin in default_plugins() if plugin.name != "object_identity"}
+
+    assert set(config.plugin_sections()) == plugin_names
+    assert all(config.plugin_enabled(name) for name in config.plugin_sections())
+    assert config.native_inventory == {
+        "scan_headers_footers": True,
+        "scan_footnotes_endnotes": True,
+        "reject_broken_nested_fields": True,
+    }
+    assert config.technical_content["units"]["font"]
+    assert "technical_units" in config.micro_typography["language_profiles"]
+    assert "technical_symbols" in config.micro_typography["language_profiles"]
+    assert config.style_fallbacks["enabled"] is True
+    assert config.style_fallbacks["template_first"] is True
+    # Destructive text cleanup stays deliberately off; capability coverage is
+    # not permission to rewrite business content.
+    assert all(not config.micro_typography["cleanup"][name]["enabled"] for name in ("spaces", "tabs", "blank_paragraphs"))
+    assert config.micro_typography["table_defaults"]["cleanup"]["enabled"] is False
+
+
+def test_technical_content_code_fallback_works_without_paragraph_types_plugin() -> None:
+    config = RefinementConfig.from_dict({
+        "paragraph_types": {"enabled": False},
+        "technical_content": {"enabled": True, "code": {"enabled": True}},
+    })
+    tree = DocumentTree(nodes={
+        "document": DocumentNode(node_id="document", node_type="document", children=["code"]),
+        "code": DocumentNode(
+            node_id="code",
+            node_type="paragraph",
+            semantic_role="paragraph.code",
+            parent_id="document",
+            source_refs=["src_000001"],
+            text="print('safe')",
+        ),
+    })
+    context = SimpleNamespace(config=config, document_tree=tree)
+    plugin = TechnicalContentPlugin()
+
+    findings = plugin.analyze(context)
+    plan = plugin.plan(context, findings)
+
+    assert len(plan.intents) == 1
+    assert plan.intents[0].action == "paragraph.format_semantic"
+    assert plan.intents[0].value["semantic_role"] == "paragraph.code"
 
 
 def test_pageref_patterns_and_plan_emit_native_pageref() -> None:

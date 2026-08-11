@@ -50,6 +50,7 @@ dist/
 # Runtime output
 output/
 reports/
+/full-test/audit-results/
 examples/output/
 examples/enterprise/example_run/
 examples/refinement/example-*.json

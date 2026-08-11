@@ -6,6 +6,11 @@ refinement:
   strict: true
   fail_on_unplanned_change: true
 
+  native_inventory:
+    scan_headers_footers: true
+    scan_footnotes_endnotes: true
+    reject_broken_nested_fields: true
+
   heading_numbering:
     enabled: true
     remove_manual_numbering: safe_only
@@ -57,6 +62,34 @@ refinement:
     enabled: true
     template_first: true
     styles:
+      heading.level_5:
+        style_id: WordFormatterHeading5
+        style_name: WordFormatter Heading 5
+        style_type: paragraph
+        based_on: Normal
+        font: {fonts: {ascii: Times New Roman, hAnsi: Times New Roman, eastAsia: 宋体, cs: Times New Roman}, size_pt: 11, bold: true}
+        paragraph: {keep_with_next: true}
+      heading.level_6:
+        style_id: WordFormatterHeading6
+        style_name: WordFormatter Heading 6
+        style_type: paragraph
+        based_on: Normal
+        font: {fonts: {ascii: Times New Roman, hAnsi: Times New Roman, eastAsia: 宋体, cs: Times New Roman}, size_pt: 10.5, bold: true}
+        paragraph: {keep_with_next: true}
+      figure.container:
+        style_id: WordFormatterFigureContainer
+        style_name: WordFormatter Figure Container
+        style_type: paragraph
+        based_on: Normal
+        font: {fonts: {ascii: Times New Roman, hAnsi: Times New Roman, eastAsia: 宋体, cs: Times New Roman}, size_pt: 10.5}
+        paragraph: {alignment: center, space_before_pt: 6, space_after_pt: 6, keep_with_next: true}
+      table.normal:
+        style_id: WordFormatterTableNormal
+        style_name: WordFormatter Table Normal
+        style_type: table
+        based_on: Normal Table
+        font: {}
+        paragraph: {}
       toc.heading:
         font: {size_pt: 16, bold: true}
         paragraph: {alignment: center, space_after_pt: 12}
@@ -171,10 +204,19 @@ refinement:
   footnote_endnote: {enabled: true}
   formula: {enabled: true, style_source: template_or_fallback, style_role: formula.normal, alignment: center, keep_together: true}
 
+  # Keep the phase-1 plugin selected for capability/audit completeness. When
+  # micro_typography is enabled its exact-span engine is the single writer and
+  # safely supersedes phase-1 automatic fixes.
+  typography:
+    enabled: true
+    auto_fix: true
+    normalization_rule_pack: zh_company_report
+    semantic_rules: review
+
   technical_content:
     enabled: true
     code: {enabled: true, style_role: paragraph.code, preserve_whitespace: true}
-    units: {enabled: true, normalize_text: false, font: {}}
+    units: {enabled: true, normalize_text: false, font: {ascii: Times New Roman, hAnsi: Times New Roman}}
     symbols: {enabled: true, normalize_text: false, fonts: {ascii: Cambria Math, hAnsi: Cambria Math}}
     formula: {preserve_omml: true}
 

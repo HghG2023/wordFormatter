@@ -67,6 +67,17 @@ def default_toc_style_roles() -> Dict[str, str]:
 def default_style_fallbacks() -> Dict[str, Any]:
     body_font = {"ascii": "Times New Roman", "hAnsi": "Times New Roman", "eastAsia": "宋体", "cs": "Times New Roman"}
     styles: Dict[str, Any] = {
+        "heading.level_5": _style("WordFormatterHeading5", "WordFormatter Heading 5", 11, body_font, bold=True, keep_with_next=True),
+        "heading.level_6": _style("WordFormatterHeading6", "WordFormatter Heading 6", 10.5, body_font, bold=True, keep_with_next=True),
+        "figure.container": _style("WordFormatterFigureContainer", "WordFormatter Figure Container", 10.5, body_font, alignment="center", space_before_pt=6, space_after_pt=6, keep_with_next=True),
+        "table.normal": {
+            "style_id": "WordFormatterTableNormal",
+            "style_name": "WordFormatter Table Normal",
+            "style_type": "table",
+            "based_on": "Normal Table",
+            "font": {},
+            "paragraph": {},
+        },
         "toc.heading": _style("TOCHeading", "TOC Heading", 16, body_font, bold=True, alignment="center", space_after_pt=12),
         "caption.figure": _style("WordFormatterCaptionFigure", "WordFormatter Caption Figure", 10.5, body_font, alignment="center", keep_with_next=True),
         "caption.table": _style("WordFormatterCaptionTable", "WordFormatter Caption Table", 10.5, body_font, alignment="center", keep_with_next=True),

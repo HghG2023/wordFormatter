@@ -29,7 +29,7 @@ CLI 支持四种模板来源：
 
 `refinement` 是可选扩展层；其值由 `RefinementConfig` 的严格配置校验器处理。
 
-## 必需样式角色
+## 核心样式角色
 
 ```json
 {
@@ -38,20 +38,26 @@ CLI 支持四种模板来源：
   "heading.level_2": "Heading 2",
   "heading.level_3": "Heading 3",
   "heading.level_4": "Heading 4",
-  "heading.level_5": "Heading 5",
-  "heading.level_6": "Heading 6",
   "paragraph.normal": "Normal",
-  "figure.container": "Normal",
   "caption.figure": "Caption",
-  "caption.table": "Caption",
-  "caption.formula": "Caption",
-  "table.normal": "Table Grid",
-  "reference.normal": "Normal",
-  "appendix.normal": "Heading 1"
+  "caption.table": "Caption"
 }
 ```
 
-值可以是唯一 Word `style_id` 或能在目标 StyleCatalog 中唯一解析的样式名称。类型不匹配、同名歧义或缺失绑定不会被猜测；正式编译会生成诊断并阻断必需角色。
+这些核心角色必须由模板自身提供，refinement fallback 不能代替。值可以是唯一 Word `style_id` 或能在目标 StyleCatalog 中唯一解析的样式名称。类型不匹配、同名歧义或缺失绑定不会被猜测；预检和正式编译都会阻断。
+
+## 扩展样式角色与降级覆盖
+
+Heading 5/6、`figure.container`、`table.normal`、公式题注、公式、附录、参考文献、脚注尾注、列表、代码和特殊段落样式属于扩展角色。启用目录后，还会核对配置范围内的 `toc.heading`、`toc.level_1`—`toc.level_9`；启用前置组件后，还会核对每个组件声明的 `required_style_roles`。
+
+扩展角色按精确身份逐个验证，不采用百分比覆盖率。模板锚点、模板 profile 精确映射或真实 Word 样式目录均可提供覆盖；模板确实没有该角色时，只有以下条件同时满足才可由 refinement fallback 证明覆盖：
+
+- `refinement.enabled: true`；
+- `style_fallbacks.enabled: true`；
+- 角色存在完整且通过 schema 校验的 fallback 定义；
+- 对目录、前置组件等动态角色，相应功能已启用。
+
+显式模板映射如果指向不存在、歧义或类型不匹配的样式，仍然阻断，不能用 fallback 掩盖。`reference.normal` 不属于当前语义角色注册表，不是必需角色；旧 profile 中的 `appendix.normal` 仅作为 `appendix.heading` 的兼容别名解析，新配置应使用 `appendix.heading`。
 
 ## 编号与布局
 
@@ -94,11 +100,22 @@ CLI 支持四种模板来源：
 
 ## 验证
 
-模板包或 DOCX：
+只校验模板时，核心完整但模板自身缺少扩展角色会返回 `review_required`（退出 `3`）：
 
 ```powershell
 wordformatter validate-template --template template-package --template-type docx-bundle
 ```
+
+同时传入 refinement 可证明扩展角色的降级覆盖：
+
+```powershell
+wordformatter validate-template `
+  --template template-package `
+  --template-type docx-bundle `
+  --refinement-profile examples\refinement\full-micro-architecture.yaml
+```
+
+校验状态为：无未解决问题时 `passed`/`0`；只有未提供 refinement 导致的扩展覆盖未证明时 `review_required`/`3`；核心缺失、显式模板映射错误，或已提供的 refinement/fallback 禁用、缺失、无效时 `blocked`/`4`。结果保留 `valid` 字段，但仅 `passed` 时为 `true`。这只调整模板预检的状态分级，正式 Apply 对文档实际使用角色的严格绑定门禁保持不变。
 
 JSON profile 需要目标 DOCX 才能核对真实样式：
 

@@ -216,14 +216,11 @@ def _fill_profile_defaults(data: Dict[str, Any]) -> None:
     data.setdefault("validation_rules", {})
     styles = data["styles"]
     styles.setdefault("document_title", "Title")
-    for level in range(1, 7):
+    for level in range(1, 5):
         styles.setdefault(f"heading.level_{level}", f"Heading {level}")
     styles.setdefault("paragraph.normal", "Normal")
-    styles.setdefault("figure.container", styles.get("paragraph.normal", "Normal"))
-    styles.setdefault("caption.formula", "Caption")
-    styles.setdefault("table.normal", "Table Grid")
-    styles.setdefault("reference.normal", styles.get("paragraph.normal", "Normal"))
-    styles.setdefault("appendix.normal", styles.get("heading.level_1", "Heading 1"))
+    styles.setdefault("caption.figure", "Caption")
+    styles.setdefault("caption.table", "Caption")
     data["numbering"].setdefault("heading_formats", {"1": "{n}", "2": "{n}", "3": "{n}"})
     data["numbering"].setdefault("asset_formats", {"figure": "图{n}", "table": "表{n}", "formula": "({n})"})
     data["numbering"].setdefault("reset_assets_by_chapter", True)

@@ -55,6 +55,10 @@ ROLE_FALLBACKS = {
     **{f"toc.level_{level}": ("paragraph.normal",) for level in range(1, 10)},
 }
 
+LEGACY_PROFILE_ROLE_ALIASES = {
+    "appendix.heading": ("appendix.normal",),
+}
+
 
 def required_semantic_roles(tree: DocumentTree) -> list[str]:
     """Return implemented style-bearing roles actually used by the tree."""
@@ -80,6 +84,7 @@ class StyleBindingResolver:
         strict: bool = True,
         required_roles: Iterable[str] = (),
         fallback_styles: Dict[str, Any] | None = None,
+        allow_semantic_role_fallback: bool = True,
     ) -> Dict[str, Any]:
         bindings: list[StyleBinding] = []
         issues: list[Dict[str, Any]] = []
@@ -105,16 +110,60 @@ class StyleBindingResolver:
                         "frequency_used",
                     } else "style_definition_fallback"
                     chosen[role] = (next(iter(unique.values())), binding_source, float(anchor.confidence))
+                else:
+                    issues.append(
+                        {
+                            "code": "style_anchor_unresolvable",
+                            "semantic_role": role,
+                            "source": anchor.source,
+                            "style_id": anchor.style_id,
+                            "style_name": anchor.style_name,
+                        }
+                    )
             if role in chosen:
                 continue
             explicit = profile.style_for(role)
-            if not explicit and role not in fallback_styles:
-                explicit = next((profile.style_for(fallback) for fallback in ROLE_FALLBACKS.get(role, ()) if profile.style_for(fallback)), None)
-            if explicit and "," not in explicit and "，" not in explicit:
+            if explicit and ("," in explicit or "，" in explicit):
+                issues.append({"code": "ambiguous_style_candidate_string", "semantic_role": role, "value": explicit})
+                continue
+            if explicit:
                 entry = catalog.resolve_unique(explicit, expected_type)
                 if entry:
-                    chosen[role] = (entry, "semantic_role_fallback" if profile.style_for(role) is None else "explicit_profile_fallback", 1.0)
+                    chosen[role] = (entry, "explicit_profile_fallback", 1.0)
                     continue
+                issues.append(
+                    {
+                        "code": "TEMPLATE_STYLE_MISSING",
+                        "semantic_role": role,
+                        "candidate": explicit,
+                        "expected_type": expected_type,
+                        "mapping_source": "explicit_profile",
+                    }
+                )
+                continue
+            legacy_candidate = next(
+                (
+                    profile.style_for(alias)
+                    for alias in LEGACY_PROFILE_ROLE_ALIASES.get(role, ())
+                    if profile.style_for(alias)
+                ),
+                None,
+            )
+            if legacy_candidate:
+                entry = catalog.resolve_unique(legacy_candidate, expected_type)
+                if entry:
+                    chosen[role] = (entry, "legacy_profile_alias", 1.0)
+                    continue
+                issues.append(
+                    {
+                        "code": "TEMPLATE_STYLE_MISSING",
+                        "semantic_role": role,
+                        "candidate": legacy_candidate,
+                        "expected_type": expected_type,
+                        "mapping_source": "legacy_profile_alias",
+                    }
+                )
+                continue
             # A DOCX template can contain a built-in heading style even when
             # that level is not represented by an example paragraph and is
             # therefore absent from the extracted semantic profile. Use that
@@ -145,23 +194,58 @@ class StyleBindingResolver:
                         "candidate_style_ids": sorted(unique),
                     })
                     continue
-            if explicit and ("," in explicit or "，" in explicit):
-                issues.append({"code": "ambiguous_style_candidate_string", "semantic_role": role, "value": explicit})
-            elif role in fallback_styles:
+            if role in fallback_styles:
                 spec = dict(fallback_styles[role])
+                based_on = str(spec.get("based_on", ""))
+                fallback_type = str(spec.get("style_type", expected_type))
+                if fallback_type != expected_type:
+                    issues.append(
+                        {
+                            "code": "fallback_style_type_mismatch",
+                            "semantic_role": role,
+                            "style_type": fallback_type,
+                            "expected_type": expected_type,
+                        }
+                    )
+                    continue
+                if based_on and catalog.resolve_unique(based_on, fallback_type) is None:
+                    issues.append(
+                        {
+                            "code": "fallback_based_on_unresolvable",
+                            "semantic_role": role,
+                            "based_on": based_on,
+                            "expected_type": fallback_type,
+                        }
+                    )
+                    continue
                 configured_fallbacks[role] = spec
-            elif anchor:
+                continue
+            semantic_candidate = None
+            if allow_semantic_role_fallback:
+                semantic_candidate = next(
+                    (
+                        profile.style_for(fallback)
+                        for fallback in ROLE_FALLBACKS.get(role, ())
+                        if profile.style_for(fallback)
+                    ),
+                    None,
+                )
+            if semantic_candidate:
+                entry = catalog.resolve_unique(semantic_candidate, expected_type)
+                if entry:
+                    chosen[role] = (entry, "semantic_role_fallback", 1.0)
+                    continue
                 issues.append(
                     {
-                        "code": "style_anchor_unresolvable",
+                        "code": "TEMPLATE_STYLE_MISSING",
                         "semantic_role": role,
-                        "source": anchor.source,
-                        "style_id": anchor.style_id,
-                        "style_name": anchor.style_name,
+                        "candidate": semantic_candidate,
+                        "expected_type": expected_type,
+                        "mapping_source": "semantic_role_fallback",
                     }
                 )
             else:
-                issues.append({"code": "TEMPLATE_STYLE_MISSING", "semantic_role": role, "candidate": explicit})
+                issues.append({"code": "TEMPLATE_STYLE_MISSING", "semantic_role": role, "candidate": None})
 
         dependencies = collect_style_dependencies(catalog, [entry.style_id for entry, _, _ in chosen.values()])
         for role, (entry, source, confidence) in chosen.items():

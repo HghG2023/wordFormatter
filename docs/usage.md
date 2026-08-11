@@ -112,13 +112,26 @@ wordformatter build-template `
   --required-semantic-ids document_title,heading.1,heading.2,paragraph.body
 ```
 
-验证模板包：
+验证模板包的核心样式：
 
 ```powershell
 wordformatter validate-template `
   --template path\to\template-package `
   --template-type docx-bundle
 ```
+
+同时证明扩展样式由模板或 refinement fallback 覆盖：
+
+```powershell
+wordformatter validate-template `
+  --template path\to\template-package `
+  --template-type docx-bundle `
+  --refinement-profile examples\refinement\full-micro-architecture.yaml
+```
+
+核心样式是题目、1—4 级标题、正文、图题注和表题注，必须来自模板。Heading 5/6、图片容器、表格、公式、代码、脚注尾注、列表、附录、参考文献、启用范围内的目录样式，以及前置组件声明的 `required_style_roles` 属于逐角色验证的扩展样式。扩展角色可由模板锚点、模板 profile、模板样式目录或已启用且通过 schema 校验的 fallback 覆盖。显式指向不存在、歧义或类型错误样式的模板映射不能由 fallback 掩盖。
+
+`validate-template` 的标准输出是 `template-validation-result-v2` JSON，包含 `status`、`template_core_valid`、`core_issues`、`optional_issues` 和逐角色 `refinement_coverage`。未提供 refinement 且模板缺少扩展角色时返回 `review_required`/`3`；完整覆盖返回 `passed`/`0`；核心缺失、配置存在但未启用、fallback 缺失/无效或显式模板映射错误返回 `blocked`/`4`。`valid` 只有在 `passed` 时为 `true`。
 
 JSON profile 本身不包含真实 Word 样式事实，验证时需要额外传入 `--input-docx`。
 
@@ -149,4 +162,4 @@ wordformatter inspect-docx --input input.docx --output output\inventory.json
 | `blocked` | 4 | 阻断性门禁失败 |
 | `failed` | 1 | 普通执行失败 |
 
-自动化系统应优先读取 `run_result.json` 中的 `status`、`output_docx` 和 `error`，并保存同一工作区内的审计及质量报告。
+`process`、`prepare` 和 `compile` 的自动化系统应优先读取 `run_result.json` 中的 `status`、`output_docx` 和 `error`，并保存同一工作区内的审计及质量报告。`validate-template` 不创建运行工作区，自动化应解析其标准输出 JSON，并同时保留进程退出码。

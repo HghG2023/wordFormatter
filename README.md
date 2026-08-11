@@ -78,10 +78,21 @@ wordformatter compile `
 - `prepare`：生成外部决策工作区，不编译 DOCX。
 - `compile`：使用已有工作区和决策响应进行确定性编译。
 - `build-template`：扫描 DOCX 模板并建立可复用样式锚点。
-- `validate-template`：校验模板 profile 与真实 Word 样式是否唯一匹配。
+- `validate-template`：校验模板核心样式，并逐角色核对扩展样式是否由模板或已启用的 refinement fallback 覆盖。
 - `inspect-docx`：只读检查 DOCX 包和原生对象清单。
 
 完整参数以 `wordformatter <command> --help` 和 [CLI 使用说明](docs/usage.md) 为准。
+
+模板发布前可同时验证模板与完整 refinement 降级层：
+
+```powershell
+wordformatter validate-template `
+  --template templates\enterprise-tamplate\enterprise_tamplate.docx `
+  --template-type docx-template `
+  --refinement-profile examples\refinement\full-micro-architecture.yaml
+```
+
+模板必须自身提供 `document_title`、1—4 级标题、正文、图题注和表题注。其他扩展角色按精确角色核对：模板样式目录已有，或相应功能与 `style_fallbacks` 已启用且 fallback 定义完整，均视为有覆盖。核心角色缺失、显式模板映射错误、fallback 禁用或定义无效仍会阻断；实际编译阶段的严格样式绑定不会因该预检分级而放宽。
 
 ## Provider 与凭据
 
@@ -94,7 +105,7 @@ wordformatter compile `
 - `blocked`：退出码 `4`，阻断性校验未通过。
 - `failed`：退出码 `1`。
 
-不要只凭 `styled.docx` 是否存在判断成功；自动化调用应读取 `run_result.json`、`quality_report.json` 和完整性报告。
+对 `validate-template`，`0` 表示核心和扩展角色均已证明覆盖，`3` 表示核心完整但未提供 refinement、扩展覆盖仍需复核，`4` 表示核心缺失或所提供的映射/fallback 无效；其 `valid` 只有在退出 `0` 时为 `true`。其他工作流不要只凭 `styled.docx` 是否存在判断成功；自动化调用应读取 `run_result.json`、`quality_report.json` 和完整性报告。
 
 ## 文档
 
