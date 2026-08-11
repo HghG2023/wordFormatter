@@ -15,7 +15,7 @@ from document_engine.quality.layout_validation import validate_layout
 from document_engine.quality.refinement_integrity import canonical_package_fingerprint, compare_refinement_integrity
 from document_engine.quality.visual_regression import compare_pdf
 from document_engine.input.package_inventory import inspect_docx_package
-from document_engine.refinement.contracts import RefinementPlan
+from document_engine.refinement.contracts import ExpectedEffects, RefinementIntent, RefinementPlan, TextSpan
 from document_engine.renderer.operation_executor import execute_operation
 from document_engine.renderer.source_locator import SourceLocator
 
@@ -170,6 +170,66 @@ def test_plan_aware_integrity_detects_unplanned_business_change(tmp_path: Path) 
     report = compare_refinement_integrity(source, output, RefinementPlan(source_sha256="sha256:source"))
     assert report["status"] == "failed"
     assert "semantic_business_text_changed_outside_plan" in {item["code"] for item in report["issues"]}
+
+
+def test_integrity_preserves_existing_tc_field_around_heading_prefix_migration(tmp_path: Path) -> None:
+    source = tmp_path / "heading-with-tc-source.docx"
+    output = tmp_path / "heading-with-tc-output.docx"
+    document = Document()
+    paragraph = document.add_paragraph("1 Heading")
+    tc_field = OxmlElement("w:fldSimple")
+    tc_field.set(qn("w:instr"), ' TC "Heading" \\l 1 ')
+    paragraph._p.append(tc_field)
+    document.save(source)
+    shutil.copy2(source, output)
+
+    locator = SourceLocator(output)
+    source_ref = next(iter(locator.blocks.values())).source_ref
+    operation = _operation(
+        "numbering.apply_heading",
+        source_ref,
+        value={
+            "level": 1,
+            "manual_prefix": "1 ",
+            "manual_prefix_span": [0, 2],
+            "fallback": {"enabled": True},
+        },
+        span={"start": 0, "end": 2},
+    )
+    assert execute_operation(operation, locator).status == "success"
+    locator.document.save(output)
+
+    plan = RefinementPlan(
+        source_sha256="sha256:source",
+        intents=[RefinementIntent(
+            intent_id="heading-numbering",
+            plugin="heading_numbering",
+            action="numbering.apply_heading",
+            domain="numbering",
+            target_object_id="",
+            source_ids=[source_ref.source_id],
+            anchor="inside",
+            text_span=TextSpan(0, 2),
+            depends_on=[],
+            preconditions={"expected_text": "1 "},
+            expected_effects=ExpectedEffects(
+                literal_business_text_change_allowed=True,
+                numbering_changes=["heading.level_1"],
+            ),
+            risk="low",
+            on_failure="block",
+            idempotency_key="heading-numbering",
+            rollback_group="heading-numbering",
+            rule_id="heading-numbering-test",
+            confidence=1.0,
+            reason="test",
+            value={"manual_prefix_span": [0, 2], "manual_prefix": "1 "},
+        )],
+    )
+
+    report = compare_refinement_integrity(source, output, plan)
+    assert report["status"] == "passed"
+    assert report["semantic_business_text_hash"]["expected"] == report["semantic_business_text_hash"]["after"]
 
 
 def test_package_inventory_ignores_zip_directory_markers(tmp_path: Path) -> None:

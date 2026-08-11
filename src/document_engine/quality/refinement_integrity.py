@@ -32,9 +32,15 @@ def compare_refinement_integrity(source_docx: str | Path, output_docx: str | Pat
     issues: list[Dict[str, Any]] = []
     # Engine-owned infrastructure is outside business block identity on both
     # sides, including when the source is a previous refinement output.
-    before_blocks = _body_blocks(source_docx, exclude_generated=True)
-    after_blocks = _body_blocks(output_docx, exclude_generated=True)
-    expected_blocks = _expected_blocks(before_blocks, plan)
+    before_elements = _body_block_elements(source_docx, exclude_generated=True)
+    after_elements = _body_block_elements(output_docx, exclude_generated=True)
+    before_blocks = _blocks_from_elements(before_elements)
+    after_blocks = _blocks_from_elements(after_elements)
+    coordinate_maps = [
+        _logical_visible_boundaries(element) if kind == "p" else None
+        for kind, element in before_elements
+    ]
+    expected_blocks = _expected_blocks(before_blocks, plan, coordinate_maps=coordinate_maps)
     if [item[0] for item in expected_blocks] != [item[0] for item in after_blocks]:
         issues.append({
             "code": "business_block_structure_changed",
@@ -154,10 +160,18 @@ def canonical_package_fingerprint(path: str | Path) -> str:
 
 
 def _body_blocks(path: str | Path, *, exclude_generated: bool = False) -> list[tuple[str, str, str]]:
+    return _blocks_from_elements(_body_block_elements(path, exclude_generated=exclude_generated))
+
+
+def _blocks_from_elements(elements: list[tuple[str, Any]]) -> list[tuple[str, str, str]]:
+    return [(kind, _logical_text(element), _plain_visible(element)) for kind, element in elements]
+
+
+def _body_block_elements(path: str | Path, *, exclude_generated: bool = False) -> list[tuple[str, Any]]:
     with zipfile.ZipFile(path) as archive:
         root = etree.fromstring(archive.read("word/document.xml"))
     body = root.find(f"{W}body")
-    output: list[tuple[str, str, str]] = []
+    output: list[tuple[str, Any]] = []
     if body is None:
         return output
     component_start_ids = {
@@ -194,7 +208,7 @@ def _body_blocks(path: str | Path, *, exclude_generated: bool = False) -> list[t
         if exclude_generated and component_bookmark_ids:
             component_bookmark_ids.difference_update(ends)
             continue
-        output.append((local, _logical_text(child), _plain_visible(child)))
+        output.append((local, child))
         component_bookmark_ids.difference_update(ends)
     return output
 
@@ -276,7 +290,12 @@ def aggregate_integrity_reports(pre_report: Dict[str, Any], post_report: Dict[st
     }
 
 
-def _expected_blocks(blocks: list[tuple[str, str, str]], plan: RefinementPlan) -> list[tuple[str, str, str]]:
+def _expected_blocks(
+    blocks: list[tuple[str, str, str]],
+    plan: RefinementPlan,
+    *,
+    coordinate_maps: list[tuple[list[int], list[int]] | None] | None = None,
+) -> list[tuple[str, str, str]]:
     output = [list(item) for item in blocks]
     by_source: dict[str, list] = {}
     for intent in plan.intents:
@@ -289,9 +308,12 @@ def _expected_blocks(blocks: list[tuple[str, str, str]], plan: RefinementPlan) -
         block_index = int(match.group(1)) - 1
         if not 0 <= block_index < len(output) or output[block_index][0] != "p":
             continue
-        # Source logical text is equivalent to visible text for ordinary
-        # manual content. Apply descending spans to avoid offset drift.
-        value = output[block_index][2]
+        # Planned spans use the shared visible-text coordinate space, while
+        # integrity compares logical text containing zero-width field markers.
+        # Right-biased starts and left-biased ends preserve existing fields
+        # that sit exactly on a span boundary.
+        boundaries = coordinate_maps[block_index] if coordinate_maps and block_index < len(coordinate_maps) else None
+        value = output[block_index][1] if boundaries is not None else output[block_index][2]
         changed = False
         for intent in sorted(intents, key=lambda item: item.text_span.start, reverse=True):
             span = intent.text_span
@@ -312,7 +334,14 @@ def _expected_blocks(blocks: list[tuple[str, str, str]], plan: RefinementPlan) -
                 replacement = ""
             else:
                 continue
-            value = value[:span.start] + replacement + value[span.end:]
+            if boundaries is None:
+                logical_start, logical_end = span.start, span.end
+            else:
+                left, right = boundaries
+                if span.end >= len(left) or span.start >= len(right):
+                    continue
+                logical_start, logical_end = right[span.start], left[span.end]
+            value = value[:logical_start] + replacement + value[logical_end:]
             changed = True
         if changed:
             output[block_index][1] = value
@@ -327,6 +356,61 @@ def _expected_blocks(blocks: list[tuple[str, str, str]], plan: RefinementPlan) -
         if 0 <= block_index < len(output) and output[block_index][0] == "p":
             output.pop(block_index)
     return [tuple(item) for item in output]
+
+
+def _logical_visible_boundaries(element: Any) -> tuple[list[int], list[int]]:
+    """Map visible WML boundaries to logical text while retaining field identity."""
+
+    logical: list[str] = []
+    left = [0]
+    right = [0]
+    field_stack: list[dict[str, Any]] = []
+    simple_depth = 0
+
+    def emit_field(instruction: str) -> None:
+        field_type = instruction.strip().split(" ", 1)[0].upper() or "FIELD"
+        logical.extend(f"⟦FIELD:{field_type}⟧")
+        right[-1] = len(logical)
+
+    def emit_visible(token: str, *, authored: bool) -> None:
+        for character in token:
+            if authored:
+                logical.append(character)
+            left.append(len(logical))
+            right.append(len(logical))
+
+    for event, node in etree.iterwalk(element, events=("start", "end")):
+        if event == "end":
+            if is_wml(node, "fldSimple"):
+                simple_depth = max(0, simple_depth - 1)
+            continue
+        if is_wml(node, "fldSimple"):
+            emit_field(str(_attr(node, "instr") or "FIELD"))
+            simple_depth += 1
+            continue
+        if is_wml(node, "fldChar"):
+            kind = str(_attr(node, "fldCharType") or "").casefold()
+            if kind == "begin":
+                field_stack.append({"instruction": "", "separate": False, "emitted": False})
+            elif kind == "separate" and field_stack:
+                field_stack[-1]["separate"] = True
+                emit_field(str(field_stack[-1]["instruction"]))
+                field_stack[-1]["emitted"] = True
+            elif kind == "end" and field_stack:
+                frame = field_stack.pop()
+                if not frame["emitted"]:
+                    emit_field(str(frame["instruction"]))
+            continue
+        if is_wml(node, "instrText"):
+            if field_stack:
+                field_stack[-1]["instruction"] += node.text or ""
+            continue
+        token = visible_token(node)
+        if token is None:
+            continue
+        in_field_result = simple_depth > 0 or any(frame["separate"] for frame in field_stack)
+        emit_visible(token, authored=not in_field_result)
+    return left, right
 
 
 def _logical_text(element: Any) -> str:
