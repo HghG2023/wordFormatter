@@ -338,6 +338,58 @@ def test_post_finalize_integrity_allows_rid_and_media_name_normalization(tmp_pat
     assert "post_finalize_business_text_changed" in {item["code"] for item in damaged_report["issues"]}
 
 
+def test_post_finalize_integrity_allows_toc_cache_and_default_section_normalization(tmp_path: Path) -> None:
+    source = tmp_path / "toc-before.docx"
+    output = tmp_path / "toc-after.docx"
+    document = Document()
+    toc = document.add_paragraph()
+    for run in _field_runs('TOC \\o "1-3" \\h', "", None):
+        toc._p.append(run)
+    section = document.sections[-1]._sectPr
+    break_type = OxmlElement("w:type")
+    break_type.set(qn("w:val"), "nextPage")
+    section.insert(0, break_type)
+    columns = next(child for child in section if etree.QName(child).localname == "cols")
+    columns.set(qn("w:num"), "1")
+    page_number = OxmlElement("w:pgNumType")
+    page_number.set(qn("w:fmt"), "decimal")
+    page_number.set(qn("w:start"), "1")
+    section.append(page_number)
+    document.save(source)
+
+    finalized = Document(source)
+    paragraph = finalized.paragraphs[0]._p
+    outer_end_run = next(
+        run for run in paragraph
+        if any(
+            etree.QName(node).localname == "fldChar" and node.get(qn("w:fldCharType")) == "end"
+            for node in run.iter()
+        )
+    )
+    insertion_index = paragraph.index(outer_end_run)
+    bookmark_start = OxmlElement("w:bookmarkStart")
+    bookmark_start.set(qn("w:id"), "41")
+    bookmark_start.set(qn("w:name"), "_Toc123456789")
+    bookmark_end = OxmlElement("w:bookmarkEnd")
+    bookmark_end.set(qn("w:id"), "41")
+    cached_nodes = [bookmark_start, *_field_runs("PAGEREF _Toc123456789 \\h", "1", None), bookmark_end]
+    for offset, node in enumerate(cached_nodes):
+        paragraph.insert(insertion_index + offset, node)
+    finalized_section = finalized.sections[-1]._sectPr
+    for child in list(finalized_section):
+        if etree.QName(child).localname == "type":
+            finalized_section.remove(child)
+    finalized_columns = next(child for child in finalized_section if etree.QName(child).localname == "cols")
+    finalized_columns.attrib.pop(qn("w:num"), None)
+    finalized_page_number = next(child for child in finalized_section if etree.QName(child).localname == "pgNumType")
+    finalized_page_number.attrib.pop(qn("w:fmt"), None)
+    finalized.save(output)
+
+    report = compare_post_finalize_integrity(source, output, RefinementPlan(source_sha256="sha256:source"))
+    assert report["status"] == "passed"
+    assert report["issues"] == []
+
+
 def test_fresh_caption_zero_chapter_is_a_semantic_blocker(tmp_path: Path) -> None:
     path = tmp_path / "zero-caption.docx"
     document = Document()
@@ -352,6 +404,50 @@ def test_fresh_caption_zero_chapter_is_a_semantic_blocker(tmp_path: Path) -> Non
     )
     assert report["status"] == "failed"
     assert "caption_number_invalid" in {item["code"] for item in report["issues"]}
+
+
+def test_fresh_mathtype_control_seq_may_have_an_empty_hidden_result(tmp_path: Path) -> None:
+    path = tmp_path / "mathtype-control-field.docx"
+    document = Document()
+    paragraph = document.add_paragraph()
+    for run in _field_runs("SEQ MTEqn \\r \\h \\* MERGEFORMAT", "", None):
+        paragraph._p.append(run)
+    document.save(path)
+
+    report = validate_fields(
+        path,
+        RefinementPlan(),
+        {"freshness": "fresh", "require_fresh_results": True},
+    )
+    assert report["status"] == "passed"
+
+
+def test_fresh_field_validation_ignores_nested_fields_in_toc_result_cache(tmp_path: Path) -> None:
+    path = tmp_path / "toc-result-cache.docx"
+    document = Document()
+    toc_start = document.add_paragraph()
+    begin = OxmlElement("w:fldChar")
+    begin.set(qn("w:fldCharType"), "begin")
+    instruction = OxmlElement("w:instrText")
+    instruction.text = ' TOC \\o "1-3" \\h '
+    separate = OxmlElement("w:fldChar")
+    separate.set(qn("w:fldCharType"), "separate")
+    toc_start.add_run()._r.extend([begin, instruction, separate])
+    cached_entry = document.add_paragraph()
+    for run in _field_runs("SEQ Figure \\* ARABIC", "", None):
+        cached_entry._p.append(run)
+    toc_end = document.add_paragraph()
+    end = OxmlElement("w:fldChar")
+    end.set(qn("w:fldCharType"), "end")
+    toc_end.add_run()._r.append(end)
+    document.save(path)
+
+    report = validate_fields(
+        path,
+        RefinementPlan(),
+        {"freshness": "fresh", "require_fresh_results": True},
+    )
+    assert report["status"] == "passed"
 
 
 def test_bilingual_caption_plan_uses_one_seq_and_one_ref() -> None:

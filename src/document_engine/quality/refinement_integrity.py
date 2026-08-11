@@ -18,6 +18,7 @@ from document_engine.utils.wml_text import is_wml, visible_text, visible_token
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 W = f"{{{W_NS}}}"
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
 
 def compare_refinement_integrity(source_docx: str | Path, output_docx: str | Path, plan: RefinementPlan) -> Dict[str, Any]:
@@ -703,9 +704,49 @@ def _authored_text(path: str | Path) -> str:
     return "".join(output)
 
 
-def _field_instructions(path: str | Path) -> list[tuple[str, str]]:
-    inventory = build_native_word_inventory(path)
-    return sorted((item.part_name, item.normalized_instruction) for item in inventory.fields)
+def _field_instructions(path: str | Path) -> list[str]:
+    """Return authored field instructions, excluding fields inside TOC caches."""
+
+    output: list[str] = []
+    with zipfile.ZipFile(path) as archive:
+        for part_name in sorted(
+            name for name in archive.namelist()
+            if name.startswith("word/") and name.endswith(".xml")
+        ):
+            try:
+                root = etree.fromstring(archive.read(part_name))
+            except etree.XMLSyntaxError:
+                continue
+            stack: list[dict[str, Any]] = []
+            for node in root.iter():
+                if is_wml(node, "fldSimple"):
+                    instruction = " ".join(str(_attr(node, "instr") or "").split())
+                    if instruction and not _inside_toc_result(stack):
+                        output.append(instruction)
+                    continue
+                if is_wml(node, "fldChar"):
+                    kind = str(_attr(node, "fldCharType") or "").casefold()
+                    if kind == "begin":
+                        stack.append({"instruction": "", "separate": False, "excluded": _inside_toc_result(stack)})
+                    elif kind == "separate" and stack:
+                        stack[-1]["separate"] = True
+                    elif kind == "end" and stack:
+                        frame = stack.pop()
+                        instruction = " ".join(str(frame["instruction"]).split())
+                        if instruction and not frame["excluded"]:
+                            output.append(instruction)
+                    continue
+                if is_wml(node, "instrText") and stack:
+                    stack[-1]["instruction"] += node.text or ""
+    return sorted(output)
+
+
+def _inside_toc_result(stack: list[dict[str, Any]]) -> bool:
+    return any(
+        bool(frame.get("separate"))
+        and str(frame.get("instruction", "")).strip().upper().startswith("TOC")
+        for frame in stack
+    )
 
 
 def _media_content_multiset(path: str | Path) -> list[str]:
@@ -725,6 +766,12 @@ def _semantic_relationships(path: str | Path) -> list[tuple[str, str, str, str]]
             root = etree.fromstring(archive.read(rel_name))
             for node in root:
                 relation_type = str(node.get("Type", "")).rsplit("/", 1)[-1]
+                if relation_type in {"header", "footer"} or re.fullmatch(
+                    r"word/(?:header|footer)[^/]*\.xml", source_part,
+                ):
+                    # Header/footer package topology is normalized separately
+                    # through each section's resolved story signature.
+                    continue
                 target = str(node.get("Target", ""))
                 mode = str(node.get("TargetMode", ""))
                 if mode.casefold() == "external":
@@ -784,32 +831,100 @@ def _authored_text_from_root(root: Any) -> str:
 def _section_semantics(path: str | Path) -> list[Dict[str, Any]]:
     with zipfile.ZipFile(path) as archive:
         root = etree.fromstring(archive.read("word/document.xml"))
-    output: list[Dict[str, Any]] = []
-    for section in (node for node in root.iter() if is_wml(node, "sectPr")):
-        page_number = next((child for child in section if is_wml(child, "pgNumType")), None)
-        break_type = next((child for child in section if is_wml(child, "type")), None)
-        page_size = next((child for child in section if is_wml(child, "pgSz")), None)
-        margins = next((child for child in section if is_wml(child, "pgMar")), None)
-        columns = next((child for child in section if is_wml(child, "cols")), None)
-        output.append({
-            "page_number": {
-                "format": _attr(page_number, "fmt") if page_number is not None else None,
-                "start": _attr(page_number, "start") if page_number is not None else None,
-            },
-            "break_type": _attr(break_type, "val") if break_type is not None else None,
-            "different_first_page": any(is_wml(child, "titlePg") for child in section),
-            "header_references": sorted(_attr(child, "type") or "default" for child in section if is_wml(child, "headerReference")),
-            "footer_references": sorted(_attr(child, "type") or "default" for child in section if is_wml(child, "footerReference")),
-            "page_size": sorted((etree.QName(key).localname, value) for key, value in (page_size.attrib.items() if page_size is not None else [])),
-            "margins": sorted((etree.QName(key).localname, value) for key, value in (margins.attrib.items() if margins is not None else [])),
-            "columns": sorted((etree.QName(key).localname, value) for key, value in (columns.attrib.items() if columns is not None else [])),
-        })
-    return output
+        document_relationships = _relationship_map(archive, "word/document.xml")
+        output: list[Dict[str, Any]] = []
+        for section in (node for node in root.iter() if is_wml(node, "sectPr")):
+            page_number = next((child for child in section if is_wml(child, "pgNumType")), None)
+            break_type = next((child for child in section if is_wml(child, "type")), None)
+            page_size = next((child for child in section if is_wml(child, "pgSz")), None)
+            margins = next((child for child in section if is_wml(child, "pgMar")), None)
+            columns = next((child for child in section if is_wml(child, "cols")), None)
+            column_values = {
+                etree.QName(key).localname: value
+                for key, value in (columns.attrib.items() if columns is not None else [])
+            }
+            column_values.setdefault("num", "1")
+            page_start = _attr(page_number, "start") if page_number is not None else None
+            page_format = _attr(page_number, "fmt") if page_number is not None else None
+            if page_number is not None and page_format is None:
+                page_format = "decimal"
+            output.append({
+                "page_number": {"format": page_format, "start": page_start},
+                "break_type": _attr(break_type, "val") if break_type is not None else "nextPage",
+                "different_first_page": any(is_wml(child, "titlePg") for child in section),
+                "header_references": sorted(_attr(child, "type") or "default" for child in section if is_wml(child, "headerReference")),
+                "footer_references": sorted(_attr(child, "type") or "default" for child in section if is_wml(child, "footerReference")),
+                "header_stories": _section_story_signatures(archive, section, "headerReference", document_relationships),
+                "footer_stories": _section_story_signatures(archive, section, "footerReference", document_relationships),
+                "page_size": sorted((etree.QName(key).localname, value) for key, value in (page_size.attrib.items() if page_size is not None else [])),
+                "margins": sorted((etree.QName(key).localname, value) for key, value in (margins.attrib.items() if margins is not None else [])),
+                "columns": sorted(column_values.items()),
+            })
+        return output
+
+
+def _section_story_signatures(
+    archive: zipfile.ZipFile,
+    section: Any,
+    reference_name: str,
+    document_relationships: dict[str, str],
+) -> list[tuple[str, str]]:
+    output = []
+    for reference in (child for child in section if is_wml(child, reference_name)):
+        reference_type = _attr(reference, "type") or "default"
+        relationship_id = str(reference.get(f"{{{R_NS}}}id", ""))
+        part_name = document_relationships.get(relationship_id, "")
+        output.append((reference_type, _story_part_signature(archive, part_name)))
+    return sorted(output)
+
+
+def _relationship_map(archive: zipfile.ZipFile, source_part: str) -> dict[str, str]:
+    directory, filename = posixpath.split(source_part)
+    rel_name = posixpath.join(directory, "_rels", f"{filename}.rels")
+    if rel_name not in archive.namelist():
+        return {}
+    result = {}
+    for node in etree.fromstring(archive.read(rel_name)):
+        target = str(node.get("Target", ""))
+        result[str(node.get("Id", ""))] = posixpath.normpath(
+            posixpath.join(directory, target)
+        ).lstrip("/")
+    return result
+
+
+def _story_part_signature(archive: zipfile.ZipFile, part_name: str) -> str:
+    names = set(archive.namelist())
+    if not part_name or part_name not in names:
+        return f"missing:{part_name}"
+    relationships = []
+    directory, filename = posixpath.split(part_name)
+    rel_name = posixpath.join(directory, "_rels", f"{filename}.rels")
+    if rel_name in names:
+        for node in etree.fromstring(archive.read(rel_name)):
+            relationship_type = str(node.get("Type", "")).rsplit("/", 1)[-1]
+            mode = str(node.get("TargetMode", "")).casefold()
+            target = str(node.get("Target", ""))
+            if mode == "external":
+                target_semantic = target
+            else:
+                target_part = posixpath.normpath(posixpath.join(directory, target)).lstrip("/")
+                if target_part in names and target_part.startswith("word/media/"):
+                    target_semantic = f"sha256:{hashlib.sha256(archive.read(target_part)).hexdigest()}"
+                else:
+                    target_semantic = target_part
+            relationships.append((relationship_type, mode, target_semantic))
+    return _hash({
+        "story": _xml_story_semantic_hash(archive.read(part_name)),
+        "relationships": sorted(relationships),
+    })
 
 
 def _bookmark_names(path: str | Path) -> list[str]:
     inventory = build_native_word_inventory(path)
-    return sorted(item.name for item in inventory.bookmarks if not item.broken)
+    return sorted(
+        item.name for item in inventory.bookmarks
+        if not item.broken and not re.match(r"^_(?:Toc\d+|GoBack)$", item.name, re.IGNORECASE)
+    )
 
 
 def _has_local(element: Any, name: str) -> bool:
