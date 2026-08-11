@@ -12,6 +12,7 @@ from docx.text.paragraph import Paragraph
 from lxml import etree
 
 from document_engine.contracts.source_reference import SourceReference
+from document_engine.utils.wml_text import visible_text
 
 
 R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -130,7 +131,7 @@ def _has_page_break(element: Any) -> bool:
 
 
 def _visible_text(element: Any) -> str:
-    return "".join(descendant.text or "" for descendant in element.iter() if etree.QName(descendant).localname == "t")
+    return visible_text(element)
 
 
 def _attribute_local(element: Any, name: str) -> str | None:

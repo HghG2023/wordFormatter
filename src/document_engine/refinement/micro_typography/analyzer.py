@@ -11,6 +11,7 @@ from document_engine.input.docx_block_stream import iter_docx_blocks
 from document_engine.input.package_inventory import sha256_file
 from document_engine.refinement.contracts import TextSpan
 from document_engine.utils.hashing import canonical_hash
+from document_engine.utils.wml_text import is_wml
 
 from .cleanup import analyze_whitespace, classify_empty_paragraph
 from .configuration import resolve_micro_typography_config
@@ -238,7 +239,7 @@ def _xml_space_preserve(paragraph: Any, start: int, end: int, runs: list[RunMapE
     # this prevents ordinary text in a leading-space run from being overprotected.
     position = 0
     for node in paragraph.iter():
-        if etree.QName(node).localname != "t":
+        if not is_wml(node, "t"):
             continue
         value = node.text or ""
         overlaps = position < end and start < position + len(value)

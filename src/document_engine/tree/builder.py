@@ -98,8 +98,13 @@ def build_document_tree(resolved_decisions: Dict[str, Any], raw_document: RawDoc
         target_id = source_to_node.get(str(binding.get("target_source_id")))
         if caption_id and target_id:
             tree.nodes[caption_id].metadata["target_node_id"] = target_id
-            tree.nodes[target_id].metadata["caption_node_id"] = caption_id
-            tree.nodes[target_id].metadata["caption_binding_confidence"] = binding.get("confidence")
+            caption_ids = tree.nodes[target_id].metadata.setdefault("caption_node_ids", [])
+            if caption_id not in caption_ids:
+                caption_ids.append(caption_id)
+            tree.nodes[target_id].metadata["caption_node_id"] = caption_ids[0]
+            tree.nodes[target_id].metadata.setdefault("caption_binding_confidences", {})[caption_id] = binding.get("confidence")
+            tree.nodes[target_id].metadata["caption_binding_confidence"] = tree.nodes[target_id].metadata["caption_binding_confidences"].get(caption_ids[0])
+            tree.nodes[caption_id].metadata["caption_role"] = "primary" if caption_id == caption_ids[0] else "secondary"
     return recover_document_tree(tree)
 
 

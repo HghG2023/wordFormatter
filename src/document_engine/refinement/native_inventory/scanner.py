@@ -24,6 +24,7 @@ from document_engine.refinement.contracts import (
     TextSpan,
 )
 from document_engine.utils.hashing import text_hash
+from document_engine.utils.wml_text import visible_token as shared_visible_token
 
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -264,12 +265,13 @@ def _scan_fields(root: etree._Element, part_name: str, source_ids: dict[str, str
                 else:
                     frame = stack.pop()
                     instruction = normalize_field_instruction("".join(frame.instruction_parts))
-                    broken = not instruction or frame.separate_index is None or bool(frame.risk_flags)
+                    # A complex field may legally omit the separator when it has
+                    # no cached result.  Missing instruction/end and structural
+                    # risk flags remain blocking.
+                    broken = not instruction or bool(frame.risk_flags)
                     flags = list(frame.risk_flags)
                     if not instruction:
                         flags.append("missing_instruction")
-                    if frame.separate_index is None:
-                        flags.append("missing_separate")
                     fields.append(FieldInstance(
                         field_id=frame.field_id,
                         part_name=part_name,
@@ -299,8 +301,10 @@ def _scan_fields(root: etree._Element, part_name: str, source_ids: dict[str, str
                 risks.append({"part_name": part_name, "node_index": node_index, "code": "unknown_field_char_type", "value": kind, "blocking": True})
         elif local == "instrText" and stack:
             stack[-1].instruction_parts.append(element.text or "")
-        elif local == "t" and stack and stack[-1].in_result:
-            stack[-1].result_parts.append(element.text or "")
+        elif stack and stack[-1].in_result:
+            token = shared_visible_token(element)
+            if token is not None:
+                stack[-1].result_parts.append(token)
     while stack:
         frame = stack.pop()
         instruction = normalize_field_instruction("".join(frame.instruction_parts))
@@ -438,18 +442,7 @@ def _visible_tokens(element: etree._Element, *, include_field_instructions: bool
 
 
 def _visible_token(element: etree._Element) -> str | None:
-    local = etree.QName(element).localname
-    if local == "t":
-        return element.text or ""
-    if local == "tab":
-        return "\t"
-    if local in {"br", "cr"}:
-        return "\n"
-    if local == "noBreakHyphen":
-        return "‑"
-    if local == "softHyphen":
-        return "\u00ad"
-    return None
+    return shared_visible_token(element)
 
 
 def _ancestor_and_descendant_risks(element: etree._Element) -> set[str]:

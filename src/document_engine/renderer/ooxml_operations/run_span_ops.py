@@ -77,7 +77,7 @@ class ExactTextSpanOperationHandler:
                 return {"status": "reused", "text": actual}, {"literal_text_changed": False}, [{"kind": "exact_change", "status": "reused"}]
             if actual != expected or _sha(actual) != str(operation.get("preconditions", {}).get("expected_text_hash", _sha(actual))):
                 raise SourceReferenceError("Exact replacement before-text/hash precondition changed.")
-            _replace_exact(resolved, replacement)
+            replace_resolved_span(resolved, replacement)
             return (
                 {"status": "written", "before": expected, "after": replacement},
                 {"literal_text_changed": expected != replacement, "paragraph_delta": 0},
@@ -177,7 +177,7 @@ def _apply_properties(run: Any, properties: dict[str, Any]) -> int:
     return changed
 
 
-def _replace_exact(resolved: ResolvedRunSpan, replacement: str) -> None:
+def replace_resolved_span(resolved: ResolvedRunSpan, replacement: str) -> None:
     selected = list(resolved.nodes)
     if not selected or resolved.span.length == 0:
         raise SourceReferenceError("Exact replacement requires a non-empty resolvable span.")

@@ -5,6 +5,8 @@ from typing import Any
 
 from lxml import etree
 
+from document_engine.utils.wml_text import iter_wml_runs, visible_token
+
 from .grapheme_segmenter import grapheme_boundaries
 
 
@@ -24,21 +26,13 @@ def map_runs(paragraph_element: Any) -> tuple[str, list[RunMapEntry]]:
     entries: list[RunMapEntry] = []
     position = 0
     run_index = 0
-    for run in (item for item in paragraph_element.iter() if etree.QName(item).localname == "r"):
+    for run in iter_wml_runs(paragraph_element):
         chunks: list[str] = []
         risks = _run_risks(run)
         for node in run.iter():
-            local = etree.QName(node).localname
-            if local == "t":
-                chunks.append(node.text or "")
-            elif local == "tab":
-                chunks.append("\t")
-            elif local in {"br", "cr"}:
-                chunks.append("\n")
-            elif local == "noBreakHyphen":
-                chunks.append("‑")
-            elif local == "softHyphen":
-                chunks.append("\u00ad")
+            token = visible_token(node)
+            if token is not None:
+                chunks.append(token)
         value = "".join(chunks)
         if not value:
             continue

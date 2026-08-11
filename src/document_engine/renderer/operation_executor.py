@@ -68,7 +68,12 @@ def _execute_legacy_operation(operation: Dict[str, Any], locator_or_indexes: Sou
         evidence=[],
     )
     try:
-        target = _resolve(source_refs, locator_or_indexes, operation.get("preconditions", {}))
+        target = _resolve(
+            source_refs,
+            locator_or_indexes,
+            operation.get("preconditions", {}),
+            verify_fingerprint=op != "preserve_object",
+        )
         if target is None:
             raise SourceReferenceError("Operation has no resolvable source target.", details={"source_id": source_id})
         if op == "preserve_object":
@@ -149,12 +154,18 @@ def _execute_legacy_operation(operation: Dict[str, Any], locator_or_indexes: Sou
         return _finish(result, started)
 
 
-def _resolve(source_refs: list[Any], locator_or_indexes: SourceLocator | Dict[str, Any], preconditions: Dict[str, Any]) -> Any:
+def _resolve(
+    source_refs: list[Any],
+    locator_or_indexes: SourceLocator | Dict[str, Any],
+    preconditions: Dict[str, Any],
+    *,
+    verify_fingerprint: bool = True,
+) -> Any:
     if isinstance(locator_or_indexes, SourceLocator):
         last_error: SourceReferenceError | None = None
         for ref in source_refs:
             try:
-                return locator_or_indexes.resolve(ref, verify_fingerprint=True)
+                return locator_or_indexes.resolve(ref, verify_fingerprint=verify_fingerprint)
             except SourceReferenceError as exc:
                 last_error = exc
         if last_error:

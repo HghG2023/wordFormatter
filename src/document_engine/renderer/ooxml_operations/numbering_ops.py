@@ -9,8 +9,11 @@ from docx.oxml.ns import qn
 from lxml import etree
 
 from document_engine.renderer.source_locator import SourceLocator
+from document_engine.refinement.contracts import TextSpan
+from document_engine.utils.errors import SourceReferenceError
 
 from .base import execute_safely, first_source_ref
+from .run_span_ops import replace_resolved_span
 
 
 class NumberingOperationHandler:
@@ -23,25 +26,55 @@ class NumberingOperationHandler:
                 raise ValueError("Numbering operations require SourceLocator")
             locator = locator_or_indexes
             paragraph = locator.resolve(first_source_ref(operation), expected_kind="paragraph", verify_fingerprint=False)
-            current = _current_num_id(paragraph._p) or _style_num_id(paragraph)
-            if current not in {None, "0"}:
-                return {"status": "reused", "num_id": int(current), "source": "existing_or_template"}, {"numbering_definition_delta": 0}, [{"kind": "numbering", "status": "reused", "num_id": current}]
             value = dict(operation.get("value") or {})
+            manual_span = value.get("manual_prefix_span")
+            manual_resolved = None
+            if manual_span:
+                span = TextSpan(int(manual_span[0]), int(manual_span[1]))
+                manual_resolved = locator.resolve_run_span(first_source_ref(operation), span)
+                expected = str(value.get("manual_prefix", ""))
+                actual = manual_resolved.visible_text[span.start:span.end]
+                if actual != expected:
+                    raise SourceReferenceError(
+                        "Manual heading prefix no longer matches the proven numbering migration.",
+                        details={"expected": expected, "actual": actual},
+                    )
+                if manual_resolved.risk_flags:
+                    raise SourceReferenceError(
+                        "Manual heading prefix overlaps protected structures.",
+                        details={"risk_flags": list(manual_resolved.risk_flags)},
+                    )
+            current = _current_num_id(paragraph._p) or _style_num_id(paragraph)
             is_heading = operation.get("operation") == "numbering.apply_heading"
             fallback = dict(value.get("fallback") or {})
             if is_heading and not fallback.get("enabled", True):
                 raise ValueError("The template has no heading numbering and configured fallback numbering is disabled")
-            marker_basis = {
-                "kind": "heading" if is_heading else "list",
-                "scheme": value.get("scheme") if is_heading else value.get("role", "list"),
-                "fallback": fallback,
-            }
-            marker = f"WordFormatter {hashlib.sha256(json.dumps(marker_basis, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()[:20]}"
-            levels = dict(fallback.get("levels") or {}) if is_heading else {"1": fallback}
-            num_id, created = _ensure_numbering(locator, marker, heading=is_heading, levels=levels)
+            created = False
+            if current not in {None, "0"}:
+                num_id = int(current)
+            else:
+                marker_basis = {
+                    "kind": "heading" if is_heading else "list",
+                    "scheme": value.get("scheme") if is_heading else value.get("role", "list"),
+                    "fallback": fallback,
+                }
+                marker = f"WordFormatter {hashlib.sha256(json.dumps(marker_basis, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()[:20]}"
+                levels = dict(fallback.get("levels") or {}) if is_heading else {"1": fallback}
+                num_id, created = _ensure_numbering(locator, marker, heading=is_heading, levels=levels)
             level = max(0, min(8, int(value.get("level", 1)) - 1)) if is_heading else 0
+            if manual_resolved is not None:
+                replace_resolved_span(manual_resolved, "")
             _apply_num_pr(paragraph._p, num_id, level)
-            return {"status": "written", "num_id": num_id, "level": level}, {"numbering_definition_delta": 1 if created else 0}, [{"kind": "numbering", "status": "written", "num_id": num_id, "level": level}]
+            status = "written" if created or manual_resolved is not None or current in {None, "0"} else "reused"
+            return {
+                "status": status,
+                "num_id": num_id,
+                "level": level,
+                "manual_prefix_removed": manual_resolved is not None,
+            }, {
+                "numbering_definition_delta": 1 if created else 0,
+                "literal_text_changed": manual_resolved is not None,
+            }, [{"kind": "numbering", "status": status, "num_id": num_id, "level": level}]
 
         return execute_safely(operation, run)
 

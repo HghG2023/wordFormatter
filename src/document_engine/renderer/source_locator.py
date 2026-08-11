@@ -10,6 +10,7 @@ from lxml import etree
 from document_engine.contracts.source_reference import SourceReference, parse_source_ref, source_id_of
 from document_engine.input.docx_block_stream import DocxBlock, iter_docx_blocks
 from document_engine.utils.errors import SourceReferenceError
+from document_engine.utils.wml_text import visible_token as shared_visible_token
 from document_engine.refinement.contracts import TextSpan
 
 
@@ -113,13 +114,27 @@ class SourceLocator:
         values: list[ResolvedTextNode] = []
         visible: list[str] = []
         position = 0
+        field_stack: list[dict[str, bool]] = []
         for node in p.iter():
             local = etree.QName(node).localname
+            if local == "fldChar":
+                kind = str(_attribute_local(node, "fldCharType") or "").casefold()
+                if kind == "begin":
+                    field_stack.append({"separate": False})
+                elif kind == "separate" and field_stack:
+                    field_stack[-1]["separate"] = True
+                elif kind == "end" and field_stack:
+                    field_stack.pop()
             token = _visible_token(node)
             if token is None:
                 continue
             run = _ancestor(node, "r")
-            risks = tuple(sorted(_risk_flags(node, run)))
+            risks = _risk_flags(node, run)
+            if any(frame["separate"] for frame in field_stack) or any(
+                etree.QName(ancestor).localname == "fldSimple" for ancestor in node.iterancestors()
+            ):
+                risks.add("field_result")
+            risks = tuple(sorted(risks))
             values.append(ResolvedTextNode(node, run, position, position + len(token), token, risks))
             visible.append(token)
             position += len(token)
@@ -199,18 +214,7 @@ class SourceLocator:
 
 
 def _visible_token(element: Any) -> str | None:
-    local = etree.QName(element).localname
-    if local == "t":
-        return element.text or ""
-    if local == "tab":
-        return "\t"
-    if local in {"br", "cr"}:
-        return "\n"
-    if local == "noBreakHyphen":
-        return "‑"
-    if local == "softHyphen":
-        return "\u00ad"
-    return None
+    return shared_visible_token(element)
 
 
 def _ancestor(element: Any, local_name: str) -> Any:

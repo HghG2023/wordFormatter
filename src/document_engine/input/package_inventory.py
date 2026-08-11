@@ -8,6 +8,7 @@ from typing import Any, Dict
 from lxml import etree
 
 from document_engine.utils.errors import InputDocxError
+from document_engine.utils.wml_text import is_wml, visible_token
 
 
 MAX_PACKAGE_ENTRIES = 10_000
@@ -89,19 +90,11 @@ def visible_text_hash(path: str | Path) -> str:
     root = _parse_xml(document_xml, "word/document.xml")
     tokens: list[str] = []
     for element in root.iter():
-        local = etree.QName(element).localname
-        if local == "t":
-            tokens.append(element.text or "")
-        elif local == "tab":
-            tokens.append("\t")
-        elif local in {"br", "cr"}:
-            tokens.append("\n")
-        elif local == "noBreakHyphen":
-            tokens.append("‑")
-        elif local == "softHyphen":
-            tokens.append("\u00ad")
-        elif local in {"p", "tr", "tc"}:
-            tokens.append(f"\u241e{local}\u241f")
+        token = visible_token(element)
+        if token is not None:
+            tokens.append(token)
+        elif is_wml(element, "p", "tr", "tc"):
+            tokens.append(f"\u241e{etree.QName(element).localname}\u241f")
     return f"sha256:{hashlib.sha256(''.join(tokens).encode('utf-8')).hexdigest()}"
 
 

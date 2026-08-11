@@ -73,8 +73,27 @@ def validate_document_tree(tree: DocumentTree) -> List[Dict[str, object]]:
                         "target_type": target.node_type,
                     }
                 )
-            if target.metadata.get("caption_node_id") != node_id:
+            caption_ids = target.metadata.get("caption_node_ids")
+            if caption_ids is None:
+                caption_ids = [target.metadata.get("caption_node_id")] if target.metadata.get("caption_node_id") else []
+            if not isinstance(caption_ids, list) or node_id not in caption_ids:
                 issues.append({"code": "caption_binding_not_reciprocal", "node_id": node_id, "target_node_id": target_id})
+        caption_ids = node.metadata.get("caption_node_ids")
+        if caption_ids is not None:
+            if not isinstance(caption_ids, list):
+                issues.append({"code": "caption_node_ids_invalid", "node_id": node_id})
+            else:
+                normalized = [str(item) for item in caption_ids]
+                if len(normalized) != len(set(normalized)):
+                    issues.append({"code": "caption_node_ids_duplicate", "node_id": node_id})
+                if normalized and node.metadata.get("caption_node_id") != normalized[0]:
+                    issues.append({"code": "caption_primary_mismatch", "node_id": node_id})
+                for caption_id in normalized:
+                    caption = tree.nodes.get(caption_id)
+                    if caption is None:
+                        issues.append({"code": "caption_node_missing", "node_id": node_id, "caption_node_id": caption_id})
+                    elif caption.node_type != "caption" or caption.metadata.get("target_node_id") != node_id:
+                        issues.append({"code": "caption_binding_not_reciprocal", "node_id": caption_id, "target_node_id": node_id})
     if title_count > 1:
         issues.append({"code": "document_title_not_unique", "count": title_count})
 

@@ -94,6 +94,7 @@ def generate_rule_evidence(feature_report: Dict[str, Any]) -> Dict[str, Any]:
         if level:
             add(source_id, "explicit_heading_pattern", f"heading.level_{level}", 0.96, level=level, matched_text=text[:80])
         outline_level = layout.get("outline_level")
+        numbering_level = layout.get("numbering_level")
         if isinstance(outline_level, int) and 0 <= outline_level <= 5:
             semantic_level = outline_level + 1
             add(
@@ -104,6 +105,16 @@ def generate_rule_evidence(feature_report: Dict[str, Any]) -> Dict[str, Any]:
                 level=semantic_level,
                 outline_level=outline_level,
             )
+        if isinstance(numbering_level, int) and 0 <= numbering_level <= 5:
+            semantic_level = numbering_level + 1
+            add(
+                source_id,
+                "word_numbering_level",
+                f"heading.level_{semantic_level}",
+                0.99,
+                level=semantic_level,
+                numbering_level=numbering_level,
+            )
         if relative_position <= 0.15:
             add(source_id, "front_matter_position", "document_title", 0.52, relative_position=relative_position)
         if (
@@ -113,6 +124,7 @@ def generate_rule_evidence(feature_report: Dict[str, Any]) -> Dict[str, Any]:
             and not figure_match
             and not table_match
             and not isinstance(outline_level, int)
+            and not isinstance(numbering_level, int)
         ):
             add(source_id, "front_standalone_title_candidate", "document_title", 0.62, text_length=len(text))
         if layout.get("alignment") in {1, "CENTER (1)", "CENTER"}:

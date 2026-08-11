@@ -92,7 +92,9 @@ class QualityChecker:
                     False,
                     review_reasons=node.metadata.get("review_reasons", []),
                 )
-            if node.node_type in {"figure", "table", "formula"} and not node.metadata.get("caption_node_id"):
+            if node.node_type in {"figure", "table", "formula"} and not (
+                node.metadata.get("caption_node_ids") or node.metadata.get("caption_node_id")
+            ):
                 add("warning", node.node_id, _first_ref(node.source_refs), f"{node.node_type} is missing a bound caption.", "Add or correct the nearby caption.")
 
         for reference in render_tree.references:

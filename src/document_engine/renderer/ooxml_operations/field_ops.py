@@ -28,14 +28,7 @@ class FieldOperationHandler:
                 raise ValueError("Field operation requires an instruction")
             span = _span(operation)
             resolved = locator.resolve_run_span(first_source_ref(operation), span)
-            if resolved.risk_flags:
-                raise SourceReferenceError(
-                    "Field replacement overlaps protected run structures.",
-                    details={"operation_id": operation.get("operation_id"), "risk_flags": list(resolved.risk_flags)},
-                )
             expected_text = str(operation.get("preconditions", {}).get("expected_text", ""))
-            if expected_text and resolved.visible_text[span.start:span.end] != expected_text:
-                raise SourceReferenceError("Field span text precondition changed.", details={"operation_id": operation.get("operation_id")})
             if components:
                 bookmark_name = str(value.get("bookmark_name", ""))
                 if not bookmark_name:
@@ -43,6 +36,13 @@ class FieldOperationHandler:
                 instructions = [" ".join(str(item["instruction"]).split()) for item in components if item.get("instruction")]
                 if _caption_field_group_exists(resolved.paragraph._p, span, bookmark_name, instructions):
                     return {"status": "reused", "bookmark_name": bookmark_name}, {"field_delta": {}, "bookmark_delta": 0}, [{"kind": "caption_field", "status": "reused", "bookmark_name": bookmark_name}]
+                if resolved.risk_flags:
+                    raise SourceReferenceError(
+                        "Field replacement overlaps protected run structures.",
+                        details={"operation_id": operation.get("operation_id"), "risk_flags": list(resolved.risk_flags)},
+                    )
+                if expected_text and resolved.visible_text[span.start:span.end] != expected_text:
+                    raise SourceReferenceError("Field span text precondition changed.", details={"operation_id": operation.get("operation_id")})
                 if locator.resolve_bookmark(bookmark_name):
                     raise SourceReferenceError(
                         "Caption bookmark exists outside the requested number span.",
@@ -67,6 +67,13 @@ class FieldOperationHandler:
                     "kind": "field", "status": "reused", "instruction": instruction,
                     "source_id": str(operation.get("source_id", "")), "text_span": span.to_dict(),
                 }]
+            if resolved.risk_flags:
+                raise SourceReferenceError(
+                    "Field replacement overlaps protected run structures.",
+                    details={"operation_id": operation.get("operation_id"), "risk_flags": list(resolved.risk_flags)},
+                )
+            if expected_text and resolved.visible_text[span.start:span.end] != expected_text:
+                raise SourceReferenceError("Field span text precondition changed.", details={"operation_id": operation.get("operation_id")})
             details = _replace_with_field(
                 resolved,
                 instruction,
@@ -113,7 +120,8 @@ class TocOperationHandler:
             existing = locator.resolve_field(field_type="TOC")
             if existing:
                 return {"status": "reused", "toc_count": len(existing)}, {"field_delta": {}, "paragraph_delta": 0}, [{"kind": "toc", "status": "reused"}]
-            target = locator.resolve_anchor_after(first_source_ref(operation))
+            anchor = locator.resolve(first_source_ref(operation), expected_kind="paragraph", verify_fingerprint=False)
+            target = anchor._p
             if etree.QName(target).localname != "p":
                 raise SourceReferenceError("TOC anchor is not a paragraph.")
             value = dict(operation.get("value") or {})
@@ -124,9 +132,37 @@ class TocOperationHandler:
             paragraph.set(qn("w:rsidR"), "F0F0F0F1")
             for run in _field_runs(str(value.get("instruction", "TOC \\o \"1-3\" \\h \\z \\u")), str(value.get("cached_result", "")), None):
                 paragraph.append(run)
-            target.addnext(paragraph)
-            locator.register_generated("generated:toc", paragraph)
-            return {"status": "written"}, {"field_delta": {"TOC": 1}, "paragraph_delta": 1}, [{"kind": "toc", "status": "written"}]
+            body = target.getparent()
+            position = str(value.get("position", operation.get("anchor", "after")))
+            insert_at = body.index(target) + (1 if position == "after" else 0)
+            generated: list[Any] = []
+            if bool(value.get("create_heading", False)):
+                heading = OxmlElement("w:p")
+                heading.set(qn("w:rsidR"), "F0F0F0F5")
+                ppr = OxmlElement("w:pPr")
+                binding = dict(value.get("style_binding") or {})
+                style_id = str(binding.get("style_id", ""))
+                if not style_id:
+                    raise ValueError("Generated TOC heading requires an exact style binding")
+                pstyle = OxmlElement("w:pStyle")
+                pstyle.set(qn("w:val"), style_id)
+                ppr.append(pstyle)
+                keep_next = OxmlElement("w:keepNext")
+                ppr.append(keep_next)
+                heading.append(ppr)
+                run = OxmlElement("w:r")
+                text = OxmlElement("w:t")
+                text.text = str(value.get("heading_text", "目录"))
+                run.append(text)
+                heading.append(run)
+                body.insert(insert_at, heading)
+                generated.append(heading)
+                insert_at += 1
+            body.insert(insert_at, paragraph)
+            generated.append(paragraph)
+            locator.register_generated("generated:toc", tuple(generated))
+            paragraph_delta = len(generated)
+            return {"status": "written", "position": position, "heading_created": paragraph_delta == 2}, {"field_delta": {"TOC": 1}, "paragraph_delta": paragraph_delta}, [{"kind": "toc", "status": "written", "heading_created": paragraph_delta == 2}]
 
         return execute_safely(operation, run)
 
