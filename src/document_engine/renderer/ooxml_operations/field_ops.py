@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import re
 from typing import Any, Dict
 
 from docx.oxml import OxmlElement
@@ -16,13 +17,26 @@ from .base import execute_safely, first_source_ref
 
 
 class FieldOperationHandler:
-    capabilities = frozenset({"field.seq", "field.ref", "field.pageref", "run_span.replace"})
+    capabilities = frozenset({"field.seq", "field.ref", "field.pageref", "field.visibility", "run_span.replace"})
     composable = False
 
     def execute(self, operation: Dict[str, Any], locator_or_indexes: Any):
         def run():
             locator = _locator(locator_or_indexes)
             value = dict(operation.get("value") or {})
+            if operation.get("operation") == "field.hide_legacy_control":
+                paragraph = locator.resolve(
+                    first_source_ref(operation), expected_kind="paragraph", verify_fingerprint=False,
+                )
+                instruction = " ".join(str(value.get("instruction", "")).split())
+                if not re.match(r"^MACROBUTTON\s+MTEditEquationSection2\b", instruction, re.IGNORECASE):
+                    raise ValueError("Legacy MathType control hiding requires an exact MTEditEquationSection2 instruction")
+                details = _hide_complex_field_runs(paragraph._p, instruction)
+                return details, {
+                    "field_delta": {},
+                    "layout_changed": details["changed_run_count"] > 0,
+                    "field_instruction_changed": False,
+                }, [{"kind": "field_visibility", **details}]
             components = [dict(item) for item in value.get("components", [])]
             instruction = " ".join(str(value.get("instruction", "")).split())
             if not instruction and not components:
@@ -84,6 +98,69 @@ class FieldOperationHandler:
             return details, {"field_delta": {field_type: 1}, "visible_field_result_change_allowed": True}, [{"kind": "field", "status": "written", "instruction": instruction}]
 
         return execute_safely(operation, run)
+
+
+def _hide_complex_field_runs(paragraph: Any, requested_instruction: str) -> Dict[str, Any]:
+    runs = [node for node in paragraph.iter() if etree.QName(node).localname == "r"]
+    depth = 0
+    start: int | None = None
+    instruction_parts: list[str] = []
+    matching_fields = 0
+    changed_runs = 0
+    for index, run in enumerate(runs):
+        for node in run.iter():
+            local_name = etree.QName(node).localname
+            if local_name == "fldChar":
+                field_char_type = node.get(qn("w:fldCharType"))
+                if field_char_type == "begin":
+                    if depth == 0:
+                        start = index
+                        instruction_parts = []
+                    depth += 1
+                elif field_char_type == "end":
+                    if depth <= 0:
+                        raise SourceReferenceError("The legacy MathType control field has invalid nesting")
+                    depth -= 1
+                    if depth == 0 and start is not None:
+                        instruction = " ".join("".join(instruction_parts).split())
+                        if instruction == requested_instruction:
+                            matching_fields += 1
+                            for field_run in runs[start:index + 1]:
+                                changed_runs += _set_run_hidden(field_run)
+                        start = None
+                        instruction_parts = []
+            elif local_name == "instrText" and depth == 1 and start is not None:
+                instruction_parts.append(str(node.text or ""))
+    if depth != 0:
+        raise SourceReferenceError("The legacy MathType control field is not structurally closed")
+    if matching_fields == 0:
+        raise SourceReferenceError(
+            "The exact legacy MathType control field was not found at its source paragraph",
+            details={"instruction": requested_instruction},
+        )
+    return {
+        "status": "written" if changed_runs else "reused",
+        "matching_field_count": matching_fields,
+        "changed_run_count": changed_runs,
+        "instruction_preserved": True,
+    }
+
+
+def _set_run_hidden(run: Any) -> int:
+    rpr = next((child for child in run if etree.QName(child).localname == "rPr"), None)
+    if rpr is None:
+        rpr = OxmlElement("w:rPr")
+        run.insert(0, rpr)
+    vanish = next((child for child in rpr if etree.QName(child).localname == "vanish"), None)
+    if vanish is None:
+        vanish = OxmlElement("w:vanish")
+        rpr.append(vanish)
+        return 1
+    current = str(vanish.get(qn("w:val"), "1")).casefold()
+    if current in {"0", "false", "off", "no"}:
+        vanish.set(qn("w:val"), "1")
+        return 1
+    return 0
 
 
 class TextSpanOperationHandler:

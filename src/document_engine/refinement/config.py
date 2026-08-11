@@ -152,6 +152,7 @@ class RefinementConfig:
     formula: Dict[str, Any] = field(default_factory=lambda: {
         "enabled": False, "numbering": "chapter", "style_source": "template_or_fallback",
         "style_role": "formula.normal", "alignment": "center", "keep_together": True,
+        "hide_legacy_mathtype_control_fields": True,
     })
     typography: Dict[str, Any] = field(default_factory=lambda: {
         "enabled": False,
@@ -391,6 +392,8 @@ class RefinementConfig:
             raise ValueError("refinement.formula.alignment must be left|center|right")
         if self.formula.get("numbering", "chapter") not in {"preserve", "simple", "chapter"}:
             raise ValueError("refinement.formula.numbering must be preserve|simple|chapter")
+        if not isinstance(self.formula.get("hide_legacy_mathtype_control_fields", True), bool):
+            raise ValueError("refinement.formula.hide_legacy_mathtype_control_fields must be boolean")
         if self.bibliography.get("style", "preserve") != "preserve":
             raise ValueError("refinement.bibliography.style currently supports only preserve")
         _validate_numbering_level(self.list_formatting.get("fallback", {}), "list_formatting.fallback")

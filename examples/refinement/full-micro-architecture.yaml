@@ -214,7 +214,7 @@ refinement:
   bibliography: {enabled: true, style: preserve, style_role: bibliography.entry, hanging_indent_inches: 0.25}
   paragraph_types: {enabled: true}
   footnote_endnote: {enabled: true}
-  formula: {enabled: true, style_source: template_or_fallback, style_role: formula.normal, alignment: center, keep_together: true}
+  formula: {enabled: true, style_source: template_or_fallback, style_role: formula.normal, alignment: center, keep_together: true, hide_legacy_mathtype_control_fields: true}
 
   # Keep the phase-1 plugin selected for capability/audit completeness. When
   # micro_typography is enabled its exact-span engine is the single writer and

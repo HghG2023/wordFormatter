@@ -23,6 +23,7 @@ def register_refinement_handlers(registry: OperationRegistry) -> None:
     registry.register("field.create_caption_number", field)
     registry.register("field.create_ref", field)
     registry.register("field.create_pageref", field)
+    registry.register("field.hide_legacy_control", field)
     registry.register("text.replace_span", TextSpanOperationHandler())
     registry.register("bookmark.add", BookmarkOperationHandler())
     registry.register("toc.insert", TocOperationHandler())

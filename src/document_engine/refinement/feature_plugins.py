@@ -1017,7 +1017,7 @@ class ImagePlugin(BasePlugin):
 class FormulaPlugin(BasePlugin):
     name = "formula"
     depends_on = ("caption", "section")
-    capabilities = frozenset({"formula.layout", "field.seq"})
+    capabilities = frozenset({"formula.layout", "field.seq", "field.visibility"})
 
     def analyze(self, context: RefinementContext) -> FeatureFindings:
         facts, reviews = [], []
@@ -1030,6 +1030,38 @@ class FormulaPlugin(BasePlugin):
             )
         }
         numbering = str(context.config.formula.get("numbering", "chapter"))
+        if context.config.formula.get("hide_legacy_mathtype_control_fields", True):
+            for field in context.inventory.fields:
+                instruction = " ".join(str(field.instruction).split())
+                if (
+                    not field.broken
+                    and field.depth == 0
+                    and field.part_name == "word/document.xml"
+                    and field.field_type == "MACROBUTTON"
+                    and re.match(r"^MACROBUTTON\s+MTEditEquationSection2\b", instruction, re.IGNORECASE)
+                ):
+                    if not field.source_id:
+                        reviews.append(self._review(
+                            "mathtype_control_owner_missing",
+                            "A legacy MathType section-control field has no exact source owner.",
+                            blocking=True,
+                            details={"field_id": field.field_id},
+                        ))
+                        continue
+                    owner = next(
+                        (
+                            node for node in context.document_tree.nodes.values()
+                            if node.source_refs and source_id_of(node.source_refs[0]) == field.source_id
+                        ),
+                        None,
+                    )
+                    facts.append({
+                        "kind": "legacy_mathtype_control",
+                        "field_id": field.field_id,
+                        "instruction": instruction,
+                        "source_id": field.source_id,
+                        "node_id": owner.node_id if owner is not None else context.document_tree.root_id,
+                    })
         for node in context.document_tree.nodes.values():
             source_id = source_id_of(node.source_refs[0]) if node.source_refs else ""
             raw = context.raw_for_source(source_id)
@@ -1052,6 +1084,25 @@ class FormulaPlugin(BasePlugin):
             required_semantic_roles={style_role} if findings.facts else set(),
         )
         for fact in findings.facts:
+            if fact.get("kind") == "legacy_mathtype_control":
+                plan.intents.append(self._intent(
+                    action="field.hide_legacy_control",
+                    domain="field",
+                    object_id=fact["field_id"],
+                    source_ids=[fact["source_id"]],
+                    effects=ExpectedEffects(
+                        style_changes=["field.legacy_mathtype_control.hidden"],
+                        enforcement="exact",
+                    ),
+                    reason=(
+                        "Hide the presentation of a proven legacy MathType section-control field so native "
+                        "TOC generation cannot collect its button label; preserve its instruction and nested fields."
+                    ),
+                    value={"field_id": fact["field_id"], "instruction": fact["instruction"]},
+                    target_node_id=fact["node_id"],
+                    preconditions={"required_capabilities": ["field.visibility"]},
+                ))
+                continue
             plan.intents.append(self._intent(
                 action="formula.format",
                 domain="formula",

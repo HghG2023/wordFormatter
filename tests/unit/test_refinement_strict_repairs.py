@@ -16,8 +16,8 @@ from document_engine.quality.field_validation import validate_fields
 from document_engine.quality.refinement_integrity import compare_post_finalize_integrity
 from document_engine.refinement.config import RefinementConfig
 from document_engine.refinement.context import RefinementContext
-from document_engine.refinement.contracts import NativeWordInventory, ParagraphTextMap, RefinementPlan
-from document_engine.refinement.feature_plugins import CaptionPlugin, FrontMatterPlugin, HeaderFooterPlugin, SectionPlugin, TocPlugin
+from document_engine.refinement.contracts import FieldInstance, NativeWordInventory, ParagraphTextMap, RefinementPlan
+from document_engine.refinement.feature_plugins import CaptionPlugin, FormulaPlugin, FrontMatterPlugin, HeaderFooterPlugin, SectionPlugin, TocPlugin
 from document_engine.refinement.object_identity import ObjectRegistry
 from document_engine.raw.schema import RawDocument, RawItem
 from document_engine.renderer.ooxml_operations.field_ops import _field_runs
@@ -175,6 +175,94 @@ def test_component_toc_and_structured_sections_plan_together(tmp_path: Path) -> 
                 "section_overrides": [{"index": 2, "role": "cover"}],
             },
         })
+
+
+def test_formula_plan_hides_legacy_mathtype_section_controls_without_removing_fields() -> None:
+    raw = RawDocument(document_id="mathtype-controls", items=[
+        RawItem("src_000001", "paragraph", text="Chapter", order_index=0),
+    ])
+    resolved = {
+        "schema_version": "resolved-decisions-v1", "request_hash": "sha256:test", "audit_log": [],
+        "decisions": [{
+            "source_id": "src_000001", "role": "heading.level_1", "level": 1, "confidence": 1.0,
+        }],
+    }
+    tree = build_document_tree(resolved, raw)
+    instruction = "MACROBUTTON MTEditEquationSection2 公式章 (下一章) 节 1"
+    inventory = NativeWordInventory(fields=[
+        FieldInstance(
+            field_id="field:word/document.xml:000001",
+            part_name="word/document.xml",
+            field_type="MACROBUTTON",
+            instruction=instruction,
+            normalized_instruction=instruction,
+            source_id="src_000001",
+        ),
+    ])
+    context = RefinementContext(
+        raw_document=raw,
+        document_tree=tree,
+        inventory=inventory,
+        object_registry=ObjectRegistry.build(tree, inventory),
+        config=RefinementConfig.from_dict({"formula": {"enabled": True}}),
+        resolved_decisions=resolved,
+        source_sha256="sha256:source",
+        tree_hash="sha256:tree",
+        template_hash="sha256:template",
+        config_hash="sha256:config",
+    )
+
+    plugin = FormulaPlugin()
+    plan = plugin.plan(context, plugin.analyze(context))
+
+    assert [intent.action for intent in plan.intents] == ["field.hide_legacy_control"]
+    assert plan.intents[0].value["instruction"] == instruction
+    assert "field.visibility" in plan.required_capabilities
+
+
+def test_hide_legacy_mathtype_control_preserves_instruction_and_is_idempotent(tmp_path: Path) -> None:
+    path = tmp_path / "mathtype-control.docx"
+    document = Document()
+    paragraph = document.add_paragraph("Heading")
+    instruction = "MACROBUTTON MTEditEquationSection2 公式章 (下一章) 节 1"
+    outer_runs = _field_runs(instruction, "", None)
+    nested_runs = _field_runs("SEQ MathTypeSection \\* ARABIC", "3", None)
+    for run in [*outer_runs[:3], *nested_runs, *outer_runs[3:]]:
+        paragraph._p.append(run)
+    document.save(path)
+    locator = SourceLocator(path)
+    source_ref = next(item.source_ref for item in locator.blocks.values() if item.kind == "paragraph")
+    before_instruction = "".join(
+        locator.document.paragraphs[0]._p.xpath(".//w:instrText/text()")
+    )
+
+    result = execute_operation(_operation(
+        "field.hide_legacy_control",
+        "hide-mathtype-control",
+        source_ref,
+        value={"instruction": instruction, "field_id": "field:word/document.xml:000001"},
+    ), locator)
+    reused = execute_operation(_operation(
+        "field.hide_legacy_control",
+        "hide-mathtype-control-again",
+        source_ref,
+        value={"instruction": instruction, "field_id": "field:word/document.xml:000001"},
+    ), locator)
+
+    after_instruction = "".join(
+        locator.document.paragraphs[0]._p.xpath(".//w:instrText/text()")
+    )
+    field_runs = [
+        run for run in locator.document.paragraphs[0]._p.xpath("./w:r")
+        if run.xpath(".//w:fldChar | .//w:instrText")
+    ]
+    assert result.status == "success"
+    assert result.actual_value["status"] == "written"
+    assert result.actual_value["matching_field_count"] == 1
+    assert reused.actual_value["status"] == "reused"
+    assert before_instruction == after_instruction
+    assert "SEQ MathTypeSection" in after_instruction
+    assert field_runs and all(run.xpath("./w:rPr/w:vanish") for run in field_runs)
 
 
 def test_toc_before_body_and_three_section_region_handlers(tmp_path: Path) -> None:
