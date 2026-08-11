@@ -3,6 +3,8 @@ from __future__ import annotations
 import time
 import os
 import platform
+import shutil
+import traceback
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict
 
@@ -29,6 +31,8 @@ from document_engine.utils.errors import DocumentEngineError, TemplateBindingErr
 from document_engine.utils.json_io import from_json_file, to_json_file
 from document_engine.refinement.config import RefinementConfig
 from document_engine.utils.hashing import canonical_hash
+from document_engine.utils.redaction import redact_payload, redact_text
+from document_engine.workflow.events import append_workflow_event
 
 
 def compile_workspace(
@@ -53,14 +57,25 @@ def compile_workspace(
         try:
             root.mkdir(parents=True, exist_ok=True)
             audit_path = root / "audit_log.json"
+            failure_path = root / "failure_report.json"
             entries = _existing_audit_entries(audit_path)
             entries.append({"stage": "compile", "status": "blocked", **error.to_dict()})
+            _write_compile_failure(root, error, exc)
+            append_workflow_event(root, {
+                "stage": "compile", "event": "compile_failed", "status": "blocked",
+                "error_type": type(exc).__name__, "error_code": error.code,
+            })
             result = {
                 "schema_version": "run-result-v2",
                 "status": "blocked",
                 "output_docx": None,
-                "error": error.to_dict(),
-                "artifacts": {"audit_log": str(audit_path), "run_result": str(root / "run_result.json")},
+                "error": redact_payload(error.to_dict()),
+                "artifacts": {
+                    "audit_log": str(audit_path),
+                    "workflow_events": str(root / "workflow_events.jsonl"),
+                    "failure_report": str(failure_path),
+                    "run_result": str(root / "run_result.json"),
+                },
             }
             to_json_file({"schema_version": "audit-log-v3", "entries": entries}, audit_path)
             to_json_file(result, root / "run_result.json")
@@ -74,6 +89,9 @@ def compile_workspace(
                 "artifacts": {},
             }
     artifacts = manifest.artifacts
+    artifacts.setdefault("pre_finalize_integrity_report", "pre_finalize_integrity_report.json")
+    artifacts.setdefault("post_finalize_integrity_report", "post_finalize_integrity_report.json")
+    artifacts.setdefault("workflow_events", "workflow_events.jsonl")
     audit_log = _existing_audit_entries(_artifact(root, artifacts, "audit_log"))
     audit_log.append({"stage": "compile", "status": "started"})
     timings: Dict[str, float] = {}
@@ -163,6 +181,10 @@ def compile_workspace(
                 "duration_ms": timings["tree_ms"],
             }
         )
+        append_workflow_event(root, {
+            "stage": "tree", "event": "tree_compiled", "status": "passed",
+            "duration_ms": timings["tree_ms"], "artifact_path": artifacts["tree"],
+        })
 
         bundle = _load_template_snapshot(root, manifest)
         refinement_config = RefinementConfig.from_dict(manifest.config.refinement)
@@ -252,6 +274,11 @@ def compile_workspace(
             "review_count": len(refinement_plan.review_items),
             "duration_ms": timings["refinement_plan_ms"],
         })
+        append_workflow_event(root, {
+            "stage": "refinement", "event": "refinement_plan_compiled",
+            "status": refinement_plan.status, "duration_ms": timings["refinement_plan_ms"],
+            "artifact_path": artifacts["document_refinement_plan"],
+        })
         if refinement_plan.status == "blocked":
             raise DocumentEngineError(
                 "Refinement planning was blocked by structural risk or contract validation.",
@@ -290,7 +317,6 @@ def compile_workspace(
                 "bound_role_count": style_bindings.get("bound_role_count", 0),
             }
         )
-
         started = time.perf_counter()
         render_tree = build_render_tree(
             tree,
@@ -331,6 +357,10 @@ def compile_workspace(
                 "capability_report": capability_report,
             }
         )
+        append_workflow_event(root, {
+            "stage": "compile", "event": "render_plan_compiled", "status": "passed",
+            "duration_ms": timings["render_tree_ms"], "artifact_path": artifacts["render"],
+        })
 
         started = time.perf_counter()
         styled_target = _artifact(root, artifacts, "styled_docx")
@@ -360,22 +390,69 @@ def compile_workspace(
                 "duration_ms": timings["docx_compile_ms"],
             }
         )
+        append_workflow_event(root, {
+            "stage": "compile", "event": "operations_completed",
+            "status": render_report.get("status"), "duration_ms": timings["docx_compile_ms"],
+        })
+        for item in render_report.get("operations", []):
+            append_workflow_event(root, {
+                "stage": "operation", "event": "operation_completed", "status": item.get("status"),
+                "duration_ms": item.get("duration_ms"), "operation_id": item.get("operation_id"),
+                "intent_id": item.get("origin_intent_id"),
+                "source_ids": [item.get("source_id")] if item.get("source_id") else [],
+                "error_code": item.get("error_code"),
+            })
 
         field_update_report = _skipped_field_report(refinement_plan)
         field_validation_report = _skipped_report("field-validation-report-v1")
         layout_validation_report = _skipped_report("layout-validation-report-v1")
         visual_regression_report = _skipped_report("visual-regression-report-v1")
+        pre_finalize_integrity = dict(integrity or _skipped_report("pre-finalize-integrity-report-v1"))
+        post_finalize_integrity = _skipped_report("post-finalize-integrity-report-v1")
         if refinement_config.enabled and render_report.get("status") != "blocked" and compilation_target.exists():
             from document_engine.quality.field_validation import validate_fields
             from document_engine.quality.layout_validation import validate_layout
-            from document_engine.quality.refinement_integrity import compare_refinement_integrity
+            from document_engine.quality.refinement_integrity import (
+                aggregate_integrity_reports,
+                compare_post_finalize_integrity,
+                compare_refinement_integrity,
+            )
             from document_engine.quality.visual_regression import compare_pdf
             from document_engine.renderer.finalizers import finalize_fields
 
+            pre_finalize_snapshot = root / ".styled.pre-finalize.docx"
+            shutil.copy2(compilation_target, pre_finalize_snapshot)
+            pre_finalize_integrity = compare_refinement_integrity(
+                _safe_workspace_path(root, manifest.input_path), pre_finalize_snapshot, refinement_plan,
+            )
+            append_workflow_event(root, {
+                "stage": "integrity", "event": "pre_finalize_integrity_completed",
+                "status": pre_finalize_integrity.get("status"),
+                "artifact_path": artifacts["pre_finalize_integrity_report"],
+            })
             started = time.perf_counter()
+            append_workflow_event(root, {
+                "stage": "word_com", "event": "finalization_started", "status": "started",
+                "artifact_path": str(compilation_target.name),
+            })
             field_update_report = finalize_fields(compilation_target, refinement_config.field_update, refinement_plan)
             timings["field_finalize_ms"] = _elapsed_ms(started)
-            integrity = compare_refinement_integrity(_safe_workspace_path(root, manifest.input_path), compilation_target, refinement_plan)
+            for event in field_update_report.get("events", []):
+                append_workflow_event(root, {"stage": "word_com", **dict(event)})
+            append_workflow_event(root, {
+                "stage": "word_com", "event": "finalization_completed",
+                "status": field_update_report.get("status"), "duration_ms": timings["field_finalize_ms"],
+                "error_code": (field_update_report.get("error") or {}).get("code"),
+            })
+            post_finalize_integrity = compare_post_finalize_integrity(
+                pre_finalize_snapshot, compilation_target, refinement_plan,
+            )
+            integrity = aggregate_integrity_reports(pre_finalize_integrity, post_finalize_integrity)
+            append_workflow_event(root, {
+                "stage": "integrity", "event": "post_finalize_integrity_completed",
+                "status": post_finalize_integrity.get("status"),
+                "artifact_path": artifacts["post_finalize_integrity_report"],
+            })
             field_validation_report = validate_fields(
                 compilation_target,
                 refinement_plan,
@@ -384,13 +461,33 @@ def compile_workspace(
             )
             layout_validation_report = validate_layout(compilation_target, min_effective_dpi=int(refinement_config.image.get("min_effective_dpi", 150)))
             pdf_path = field_update_report.get("pdf_path")
-            visual_regression_report = compare_pdf(pdf_path) if refinement_config.quality.get("visual_regression", False) else _skipped_report("visual-regression-report-v1", "Visual regression is disabled by configuration.")
-        for report in (field_update_report, field_validation_report, layout_validation_report, visual_regression_report, integrity):
+            if refinement_config.quality.get("visual_regression", False):
+                if pdf_path and Path(str(pdf_path)).is_file():
+                    visual_regression_report = compare_pdf(pdf_path)
+                else:
+                    visual_regression_report = {
+                        "schema_version": "visual-regression-report-v1",
+                        "status": "failed",
+                        "reason": "Visual regression was requested but no PDF was produced.",
+                        "issues": [{
+                            "code": "visual_pdf_missing",
+                            "severity": "error",
+                            "blocking": True,
+                        }],
+                    }
+            else:
+                visual_regression_report = _skipped_report("visual-regression-report-v1", "Visual regression is disabled by configuration.")
+        for report in (
+            field_update_report, field_validation_report, layout_validation_report,
+            visual_regression_report, pre_finalize_integrity, post_finalize_integrity, integrity,
+        ):
             _stamp_report(report, refinement_plan)
         to_json_file(field_update_report, _artifact(root, artifacts, "field_update_report"))
         to_json_file(field_validation_report, _artifact(root, artifacts, "field_validation_report"))
         to_json_file(layout_validation_report, _artifact(root, artifacts, "layout_validation_report"))
         to_json_file(visual_regression_report, _artifact(root, artifacts, "visual_regression_report"))
+        to_json_file(pre_finalize_integrity, _artifact(root, artifacts, "pre_finalize_integrity_report"))
+        to_json_file(post_finalize_integrity, _artifact(root, artifacts, "post_finalize_integrity_report"))
         to_json_file(integrity, _artifact(root, artifacts, "structural_integrity_report"))
         to_json_file(integrity, _artifact(root, artifacts, "content_integrity_report"))
         if refinement_config.plugin_enabled("micro_typography"):
@@ -432,6 +529,10 @@ def compile_workspace(
                 "issue_count": quality_report.get("issue_count", 0),
             }
         )
+        append_workflow_event(root, {
+            "stage": "quality", "event": "quality_aggregation_completed",
+            "status": quality_report.get("status"), "artifact_path": artifacts["quality_report"],
+        })
         audit_log.extend(
             {
                 "operation_id": item.get("operation_id"),
@@ -467,10 +568,14 @@ def compile_workspace(
         audit_log.append({"stage": "workflow", "status": status, "output": artifacts["styled_docx"]})
     except DocumentEngineError as exc:
         audit_log.append({"stage": "compile", "status": "blocked", **exc.to_dict()})
+        _write_compile_failure(root, exc, exc)
+        append_workflow_event(root, {"stage": "compile", "event": "compile_failed", "status": "blocked", "error_type": type(exc).__name__, "error_code": exc.code})
         result = _failure_result(root, artifacts, "blocked", exc, timings)
     except Exception as exc:
         error = DocumentEngineError("Unexpected compile failure.", code="RENDER_OPERATION_FAILED", category="engine", details={"error_type": type(exc).__name__, "message": str(exc)})
         audit_log.append({"stage": "compile", "status": "failed", **error.to_dict()})
+        _write_compile_failure(root, error, exc)
+        append_workflow_event(root, {"stage": "compile", "event": "compile_failed", "status": "failed", "error_type": type(exc).__name__, "error_code": error.code})
         result = _failure_result(root, artifacts, "failed", error, timings)
     to_json_file({"schema_version": "audit-log-v3", "job_id": manifest.job_id, "document_id": manifest.document_id, "entries": audit_log}, _artifact(root, artifacts, "audit_log"))
     to_json_file(result, _artifact(root, artifacts, "run_result"))
@@ -564,7 +669,7 @@ def _write_micro_typography_execution_sidecars(
         "structural_integrity_status": integrity.get("status"),
     }, _artifact(root, artifacts, "text_fidelity_report"))
     expected_delta = sum(intent.expected_effects.paragraph_delta for intent in plan.intents if intent.plugin == "micro_typography")
-    actual_delta = sum(int(item.get("actual_effects", {}).get("paragraph_delta", 0)) for item in results)
+    actual_delta = sum(int((item.get("actual_effects") or {}).get("paragraph_delta", 0)) for item in results)
     to_json_file({
         "schema_version": "cleanup-integrity-report-v2",
         "status": "passed" if execution_status == "passed" and expected_delta == actual_delta else "failed",
@@ -656,7 +761,7 @@ def _run_result(
 
 
 def _failure_result(root: Path, artifacts: Dict[str, str], status: str, error: DocumentEngineError, timings: Dict[str, float]) -> Dict[str, Any]:
-    return {
+    result = {
         "schema_version": "run-result-v2",
         "status": status,
         "output_docx": str(_artifact(root, artifacts, "styled_docx")) if _artifact(root, artifacts, "styled_docx").exists() else None,
@@ -667,9 +772,23 @@ def _failure_result(root: Path, artifacts: Dict[str, str], status: str, error: D
         "recognition_summary": {},
         "render_summary": {},
         "performance": timings,
-        "error": error.to_dict(),
+        "error": redact_payload(error.to_dict()),
         "artifacts": {key: str(root / value) for key, value in artifacts.items()},
     }
+    failure_path = root / "failure_report.json"
+    if failure_path.exists():
+        result["artifacts"]["failure_report"] = str(failure_path)
+    return result
+
+
+def _write_compile_failure(root: Path, error: DocumentEngineError, original: BaseException) -> None:
+    lines = [redact_text(line).rstrip() for line in traceback.format_exception(type(original), original, original.__traceback__)]
+    to_json_file({
+        "schema_version": "failure-report-v1",
+        "status": "blocked" if error.blocking else "failed",
+        "error": redact_payload(error.to_dict()),
+        "exception_chain": lines,
+    }, root / "failure_report.json")
 
 
 def _role_summary(resolved: Dict[str, Any]) -> Dict[str, int]:
@@ -736,6 +855,8 @@ def _refinement_only_result(root: Path, artifacts: Dict[str, str], plan, config:
     for key, value in (
         ("field_update_report", field_report),
         ("field_validation_report", _skipped_report("field-validation-report-v1", "No fields were written.", plan)),
+        ("pre_finalize_integrity_report", _skipped_report("pre-finalize-integrity-report-v1", f"Refinement mode is {config.mode}; apply-time comparison was not run.", plan)),
+        ("post_finalize_integrity_report", _skipped_report("post-finalize-integrity-report-v1", f"Refinement mode is {config.mode}; Word finalization was not run.", plan)),
         ("structural_integrity_report", structural),
         ("content_integrity_report", structural),
         ("layout_validation_report", layout),

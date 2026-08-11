@@ -301,6 +301,8 @@ def _artifact_map() -> Dict[str, str]:
         "object_registry": "object_registry.json",
         "field_update_report": "field_update_report.json",
         "field_validation_report": "field_validation_report.json",
+        "pre_finalize_integrity_report": "pre_finalize_integrity_report.json",
+        "post_finalize_integrity_report": "post_finalize_integrity_report.json",
         "structural_integrity_report": "structural_integrity_report.json",
         "layout_validation_report": "layout_validation_report.json",
         "visual_regression_report": "visual_regression_report.json",
@@ -310,6 +312,7 @@ def _artifact_map() -> Dict[str, str]:
         "quality_report": "quality_report.json",
         "quality_report_html": "quality_report.html",
         "audit_log": "audit_log.json",
+        "workflow_events": "workflow_events.jsonl",
         "styled_docx": "styled.docx",
         "run_result": "run_result.json",
     }

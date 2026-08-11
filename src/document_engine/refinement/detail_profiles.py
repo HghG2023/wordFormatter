@@ -87,7 +87,7 @@ def default_style_fallbacks() -> Dict[str, Any]:
         "paragraph.quote": _style("WordFormatterQuote", "WordFormatter Quote", 10.5, body_font, italic=True, left_indent_pt=18, right_indent_pt=18, space_before_pt=3, space_after_pt=3),
         "paragraph.note": _style("WordFormatterNote", "WordFormatter Note", 10.5, body_font, left_indent_pt=18, keep_together=True),
         "paragraph.warning": _style("WordFormatterWarning", "WordFormatter Warning", 10.5, body_font, bold=True, left_indent_pt=18, keep_together=True),
-        "paragraph.conclusion": _style("WordFormatterConclusion", "WordFormatter Conclusion", 10.5, body_font, bold=True, keep_with_next=True),
+        "paragraph.conclusion": _style("WordFormatterConclusion", "WordFormatter Conclusion", 10.5, body_font),
         "paragraph.recommendation": _style("WordFormatterRecommendation", "WordFormatter Recommendation", 10.5, body_font, keep_together=True),
         "paragraph.example": _style("WordFormatterExample", "WordFormatter Example", 10.5, body_font, italic=True, left_indent_pt=18),
         "list.item": _style("WordFormatterListItem", "WordFormatter List Item", 10.5, body_font),

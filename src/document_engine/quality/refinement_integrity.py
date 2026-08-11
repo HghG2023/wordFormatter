@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import posixpath
 import re
 import zipfile
 from pathlib import Path
@@ -12,6 +13,7 @@ from document_engine.input.package_inventory import inspect_docx_package
 from document_engine.refinement.contracts import RefinementPlan, TextSpan, aggregate_expected_effects
 from document_engine.refinement.native_inventory import build_native_word_inventory
 from document_engine.quality.content_integrity import validate_docx_package
+from document_engine.utils.wml_text import is_wml, visible_text, visible_token
 
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -74,7 +76,22 @@ def compare_refinement_integrity(source_docx: str | Path, output_docx: str | Pat
             "unapproved_change_count": len(unapproved_relationship_differences),
             "blocking": enforce_unplanned,
         })
-    count_report = _count_budget(before_inventory, after_inventory, before_package, after_package, expected, blocking=enforce_unplanned)
+    allow_page_field_removal = any(
+        intent.action == "header_footer.set_page_fields"
+        and isinstance(intent.value, dict)
+        and (
+            bool(intent.value.get("suppress_page_fields", False))
+            or any(
+                isinstance(item, dict) and bool(item.get("suppress_page_fields", False))
+                for item in intent.value.get("section_overrides", [])
+            )
+        )
+        for intent in plan.intents
+    )
+    count_report = _count_budget(
+        before_inventory, after_inventory, before_package, after_package, expected,
+        blocking=enforce_unplanned, allow_page_field_removal=allow_page_field_removal,
+    )
     issues.extend(count_report["issues"])
     package_report = validate_docx_package(output_docx)
     fail_on_package_damage = bool(plan.quality_policy.get("fail_on_package_damage", True))
@@ -144,38 +161,119 @@ def _body_blocks(path: str | Path, *, exclude_generated: bool = False) -> list[t
     if body is None:
         return output
     component_start_ids = {
-        str(_attr(child, "id") or "")
-        for child in body
-        if etree.QName(child).localname == "bookmarkStart"
-        and str(_attr(child, "name") or "").startswith("wf_component_")
+        str(_attr(node, "id") or "")
+        for node in body.iter()
+        if is_wml(node, "bookmarkStart")
+        and str(_attr(node, "name") or "").startswith("wf_component_")
     }
     component_end_ids = {
-        str(_attr(child, "id") or "")
-        for child in body if etree.QName(child).localname == "bookmarkEnd"
+        str(_attr(node, "id") or "")
+        for node in body.iter() if is_wml(node, "bookmarkEnd")
     }
     valid_component_ids = component_start_ids & component_end_ids
     component_bookmark_ids: set[str] = set()
     for child in body:
         local = etree.QName(child).localname
-        child_id = str(_attr(child, "id") or "")
-        if exclude_generated and local == "bookmarkStart" and child_id in valid_component_ids:
-            component_bookmark_ids.add(child_id)
-            continue
-        if exclude_generated and local == "bookmarkEnd" and child_id in component_bookmark_ids:
-            component_bookmark_ids.discard(child_id)
-            continue
+        starts = {
+            str(_attr(node, "id") or "") for node in child.iter()
+            if is_wml(node, "bookmarkStart") and str(_attr(node, "id") or "") in valid_component_ids
+        }
+        ends = {
+            str(_attr(node, "id") or "") for node in child.iter()
+            if is_wml(node, "bookmarkEnd") and str(_attr(node, "id") or "") in valid_component_ids
+        }
+        if exclude_generated:
+            component_bookmark_ids.update(starts)
         if local not in {"p", "tbl"}:
+            component_bookmark_ids.difference_update(ends)
             continue
-        # Exclude only infrastructure created by this engine.  A user-owned
-        # native TOC is business structure and must remain in the comparison.
-        if exclude_generated and local == "p" and _attr(child, "rsidR") in {"F0F0F0F0", "F0F0F0F1", "F0F0F0F2"}:
+        if exclude_generated and local == "p" and _attr(child, "rsidR") in {
+            "F0F0F0F0", "F0F0F0F1", "F0F0F0F2", "F0F0F0F5", "F0F0F0F6",
+        }:
             continue
         if exclude_generated and component_bookmark_ids:
+            component_bookmark_ids.difference_update(ends)
             continue
-        logical = _logical_text(child)
-        visible = _plain_visible(child)
-        output.append((local, logical, visible))
+        output.append((local, _logical_text(child), _plain_visible(child)))
+        component_bookmark_ids.difference_update(ends)
     return output
+
+
+def compare_post_finalize_integrity(pre_finalize_docx: str | Path, output_docx: str | Path, plan: RefinementPlan) -> Dict[str, Any]:
+    """Compare Word's saved package by semantic identity, not volatile OOXML IDs."""
+
+    before_text = _authored_text(pre_finalize_docx)
+    after_text = _authored_text(output_docx)
+    before_fields = _field_instructions(pre_finalize_docx)
+    after_fields = _field_instructions(output_docx)
+    before_media = _media_content_multiset(pre_finalize_docx)
+    after_media = _media_content_multiset(output_docx)
+    before_relationships = _semantic_relationships(pre_finalize_docx)
+    after_relationships = _semantic_relationships(output_docx)
+    before_sections = _section_semantics(pre_finalize_docx)
+    after_sections = _section_semantics(output_docx)
+    before_bookmarks = _bookmark_names(pre_finalize_docx)
+    after_bookmarks = _bookmark_names(output_docx)
+    issues: list[Dict[str, Any]] = []
+    if before_text != after_text:
+        issues.append({
+            "code": "post_finalize_business_text_changed", "blocking": True,
+            "before_hash": _hash(before_text), "after_hash": _hash(after_text),
+        })
+    if before_fields != after_fields:
+        issues.append({
+            "code": "post_finalize_field_instruction_changed", "blocking": True,
+            "before_hash": _hash(before_fields), "after_hash": _hash(after_fields),
+        })
+    if before_media != after_media:
+        issues.append({"code": "post_finalize_media_content_changed", "blocking": True})
+    if before_relationships != after_relationships:
+        issues.append({
+            "code": "post_finalize_relationship_semantics_changed", "blocking": True,
+            "before_hash": _hash(before_relationships), "after_hash": _hash(after_relationships),
+        })
+    if before_sections != after_sections:
+        issues.append({
+            "code": "post_finalize_section_semantics_changed", "blocking": True,
+            "before": before_sections, "after": after_sections,
+        })
+    if before_bookmarks != after_bookmarks:
+        issues.append({
+            "code": "post_finalize_bookmark_semantics_changed", "blocking": True,
+            "before_hash": _hash(before_bookmarks), "after_hash": _hash(after_bookmarks),
+        })
+    package_report = validate_docx_package(output_docx)
+    for issue in package_report.get("issues", []):
+        issues.append({**issue, "blocking": bool(issue.get("blocking", True))})
+    return {
+        "schema_version": "post-finalize-integrity-report-v1",
+        "status": "failed" if any(item.get("blocking", True) for item in issues) else "passed",
+        "source_sha256": plan.source_sha256,
+        "tree_hash": plan.tree_hash,
+        "template_hash": plan.template_hash,
+        "config_hash": plan.config_hash,
+        "business_text_hash": {"before": _hash(before_text), "after": _hash(after_text)},
+        "field_instruction_hash": {"before": _hash(before_fields), "after": _hash(after_fields)},
+        "media_content_hash": {"before": _hash(before_media), "after": _hash(after_media)},
+        "relationship_semantics_hash": {"before": _hash(before_relationships), "after": _hash(after_relationships)},
+        "section_semantics": {"before": before_sections, "after": after_sections},
+        "bookmark_semantics_hash": {"before": _hash(before_bookmarks), "after": _hash(after_bookmarks)},
+        "package_validation": package_report,
+        "issues": issues,
+    }
+
+
+def aggregate_integrity_reports(pre_report: Dict[str, Any], post_report: Dict[str, Any]) -> Dict[str, Any]:
+    statuses = {str(pre_report.get("status", "failed")), str(post_report.get("status", "failed"))}
+    status = "failed" if "failed" in statuses else ("review_required" if "review_required" in statuses else "passed")
+    return {
+        **dict(pre_report),
+        "schema_version": "structural-integrity-report-v2",
+        "status": status,
+        "pre_finalize": pre_report,
+        "post_finalize": post_report,
+        "issues": list(pre_report.get("issues", [])) + list(post_report.get("issues", [])),
+    }
 
 
 def _expected_blocks(blocks: list[tuple[str, str, str]], plan: RefinementPlan) -> list[tuple[str, str, str]]:
@@ -194,6 +292,7 @@ def _expected_blocks(blocks: list[tuple[str, str, str]], plan: RefinementPlan) -
         # Source logical text is equivalent to visible text for ordinary
         # manual content. Apply descending spans to avoid offset drift.
         value = output[block_index][2]
+        changed = False
         for intent in sorted(intents, key=lambda item: item.text_span.start, reverse=True):
             span = intent.text_span
             if intent.action.startswith("field.create_"):
@@ -209,10 +308,14 @@ def _expected_blocks(blocks: list[tuple[str, str, str]], plan: RefinementPlan) -
                     replacement = f"⟦FIELD:{field_type}⟧"
             elif intent.action in {"text.replace_span", "cleanup.replace_text_span_exact", "replace_text_span_exact"}:
                 replacement = str(intent.value.get("text", ""))
+            elif intent.action == "numbering.apply_heading" and intent.value.get("manual_prefix_span"):
+                replacement = ""
             else:
                 continue
             value = value[:span.start] + replacement + value[span.end:]
-        output[block_index][1] = value
+            changed = True
+        if changed:
+            output[block_index][1] = value
     deletion_indexes = []
     for intent in plan.intents:
         if intent.action not in {"cleanup.delete_safe_empty_paragraph", "delete_safe_empty_paragraph"} or not intent.source_ids:
@@ -231,11 +334,11 @@ def _logical_text(element: Any) -> str:
     stack: list[dict[str, Any]] = []
     for node in element.iter():
         local = etree.QName(node).localname
-        if local == "fldSimple":
+        if is_wml(node, "fldSimple"):
             instruction = _attr(node, "instr") or "FIELD"
             tokens.append(f"⟦FIELD:{instruction.split(' ', 1)[0].upper()}⟧")
             continue
-        if local == "fldChar":
+        if is_wml(node, "fldChar"):
             kind = (_attr(node, "fldCharType") or "").lower()
             if kind == "begin":
                 stack.append({"instruction": "", "separate": False, "emitted": False})
@@ -250,34 +353,24 @@ def _logical_text(element: Any) -> str:
                     field_type = frame["instruction"].strip().split(" ", 1)[0].upper() or "FIELD"
                     tokens.append(f"⟦FIELD:{field_type}⟧")
             continue
-        if local == "instrText" and stack:
+        if is_wml(node, "instrText") and stack:
             stack[-1]["instruction"] += node.text or ""
             continue
-        if local == "t":
+        if is_wml(node, "t"):
             if stack and stack[-1]["separate"]:
                 continue
             if any(ancestor is not element and etree.QName(ancestor).localname == "fldSimple" for ancestor in node.iterancestors()):
                 continue
             tokens.append(node.text or "")
-        elif local == "tab" and _is_run_content(node, element):
-            tokens.append("\t")
-        elif local in {"br", "cr"}:
-            tokens.append("\n")
-        elif local == "noBreakHyphen":
-            tokens.append("‑")
-        elif local == "softHyphen":
-            tokens.append("\u00ad")
+        else:
+            token = visible_token(node)
+            if token is not None and _is_run_content(node, element):
+                tokens.append(token)
     return "".join(tokens)
 
 
 def _plain_visible(element: Any) -> str:
-    values = {"tab": "\t", "br": "\n", "cr": "\n", "noBreakHyphen": "‑", "softHyphen": "\u00ad"}
-    return "".join(
-        (node.text or "") if etree.QName(node).localname == "t"
-        else values.get(etree.QName(node).localname, "") if _is_run_content(node, element)
-        else ""
-        for node in element.iter()
-    )
+    return visible_text(element)
 
 
 def _is_run_content(node: Any, boundary: Any) -> bool:
@@ -361,32 +454,38 @@ def _component_generated_elements(document: Any) -> set[Any]:
     output: set[Any] = set()
     body = document._element.body
     component_start_ids = {
-        str(child.get(f"{W}id", ""))
-        for child in body
-        if etree.QName(child).localname == "bookmarkStart"
-        and str(child.get(f"{W}name", "")).startswith("wf_component_")
+        str(node.get(f"{W}id", ""))
+        for node in body.iter()
+        if is_wml(node, "bookmarkStart")
+        and str(node.get(f"{W}name", "")).startswith("wf_component_")
     }
     component_end_ids = {
         str(child.get(f"{W}id", ""))
-        for child in body if etree.QName(child).localname == "bookmarkEnd"
+        for child in body.iter() if is_wml(child, "bookmarkEnd")
     }
     valid_ids = component_start_ids & component_end_ids
     active_ids: set[str] = set()
     for child in body:
         local = etree.QName(child).localname
-        child_id = str(child.get(f"{W}id", ""))
-        if local == "bookmarkStart" and child_id in valid_ids:
-            active_ids.add(child_id)
-            continue
-        if local == "bookmarkEnd" and child_id in active_ids:
-            active_ids.discard(child_id)
-            continue
+        starts = {
+            str(node.get(f"{W}id", "")) for node in child.iter()
+            if is_wml(node, "bookmarkStart") and str(node.get(f"{W}id", "")) in valid_ids
+        }
+        ends = {
+            str(node.get(f"{W}id", "")) for node in child.iter()
+            if is_wml(node, "bookmarkEnd") and str(node.get(f"{W}id", "")) in valid_ids
+        }
+        active_ids.update(starts)
         if active_ids and local in {"p", "tbl"}:
             output.add(child)
+        active_ids.difference_update(ends)
     return output
 
 
-def _count_budget(before_inventory, after_inventory, before_package, after_package, expected, *, blocking: bool = True) -> Dict[str, Any]:
+def _count_budget(
+    before_inventory, after_inventory, before_package, after_package, expected, *,
+    blocking: bool = True, allow_page_field_removal: bool = False,
+) -> Dict[str, Any]:
     before_fields = _field_counts(before_inventory)
     after_fields = _field_counts(after_inventory)
     actual_fields = {key: after_fields.get(key, 0) - before_fields.get(key, 0) for key in sorted(set(before_fields) | set(after_fields)) if after_fields.get(key, 0) != before_fields.get(key, 0)}
@@ -404,6 +503,8 @@ def _count_budget(before_inventory, after_inventory, before_package, after_packa
         if abs(actual[key]) > abs(int(expected_dict.get(key, 0))):
             issues.append({"code": "unplanned_structural_delta", "effect": key, "expected_budget": expected_dict.get(key, 0), "actual": actual[key], "blocking": blocking})
     for field_type, delta in actual_fields.items():
+        if allow_page_field_removal and delta < 0 and field_type in {"PAGE", "NUMPAGES", "SECTIONPAGES"}:
+            continue
         if abs(delta) > abs(int(expected.field_delta.get(field_type, 0))):
             issues.append({"code": "unplanned_field_delta", "field_type": field_type, "expected_budget": expected.field_delta.get(field_type, 0), "actual": delta, "blocking": blocking})
     return {"actual_effects": actual, "issues": issues}
@@ -460,7 +561,7 @@ def _relationship_change_allowed(change: Dict[str, Any], allowed: list[str]) -> 
     relationship_type = str(change.get("type", "")).rsplit("/", 1)[-1]
     if "header_footer" in permitted and (
         relationship_type in {"header", "footer"}
-        or bool(re.fullmatch(r"word/_rels/(?:header|footer)\d*\.xml\.rels", part_name))
+        or bool(re.fullmatch(r"word/_rels/(?:header|footer)[^/]*\.xml\.rels", part_name))
     ):
         return True
     return bool(
@@ -482,6 +583,149 @@ def _field_type_in(element: Any, field_type: str) -> bool:
     instructions = [(_attr(node, "instr") or "") for node in element.iter() if etree.QName(node).localname == "fldSimple"]
     instructions.extend(node.text or "" for node in element.iter() if etree.QName(node).localname == "instrText")
     return any(value.strip().upper().startswith(field_type.upper()) for value in instructions)
+
+
+def _authored_text(path: str | Path) -> str:
+    """Return WML visible text outside field-result caches, across block boundaries."""
+
+    with zipfile.ZipFile(path) as archive:
+        root = etree.fromstring(archive.read("word/document.xml"))
+    output: list[str] = []
+    stack: list[dict[str, Any]] = []
+    simple_depth = 0
+    for event, node in etree.iterwalk(root, events=("start", "end")):
+        if event == "start" and is_wml(node, "fldSimple"):
+            simple_depth += 1
+            continue
+        if event == "end" and is_wml(node, "fldSimple"):
+            simple_depth = max(0, simple_depth - 1)
+            continue
+        if event != "start":
+            continue
+        if is_wml(node, "fldChar"):
+            kind = (_attr(node, "fldCharType") or "").casefold()
+            if kind == "begin":
+                stack.append({"separate": False})
+            elif kind == "separate" and stack:
+                stack[-1]["separate"] = True
+            elif kind == "end" and stack:
+                stack.pop()
+            continue
+        if is_wml(node, "instrText"):
+            continue
+        token = visible_token(node)
+        if token is not None and simple_depth == 0 and not any(frame["separate"] for frame in stack):
+            output.append(token)
+    return "".join(output)
+
+
+def _field_instructions(path: str | Path) -> list[tuple[str, str]]:
+    inventory = build_native_word_inventory(path)
+    return sorted((item.part_name, item.normalized_instruction) for item in inventory.fields)
+
+
+def _media_content_multiset(path: str | Path) -> list[str]:
+    with zipfile.ZipFile(path) as archive:
+        return sorted(
+            f"sha256:{hashlib.sha256(archive.read(name)).hexdigest()}"
+            for name in archive.namelist() if name.startswith("word/media/") and not name.endswith("/")
+        )
+
+
+def _semantic_relationships(path: str | Path) -> list[tuple[str, str, str, str]]:
+    with zipfile.ZipFile(path) as archive:
+        names = set(archive.namelist())
+        output: list[tuple[str, str, str, str]] = []
+        for rel_name in sorted(name for name in names if name.endswith(".rels")):
+            source_part = _relationship_source_part(rel_name)
+            root = etree.fromstring(archive.read(rel_name))
+            for node in root:
+                relation_type = str(node.get("Type", "")).rsplit("/", 1)[-1]
+                target = str(node.get("Target", ""))
+                mode = str(node.get("TargetMode", ""))
+                if mode.casefold() == "external":
+                    target_semantic = target
+                else:
+                    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(source_part), target)).lstrip("/")
+                    if resolved in names and relation_type == "image":
+                        target_semantic = f"sha256:{hashlib.sha256(archive.read(resolved)).hexdigest()}"
+                    elif resolved in names and relation_type in {"header", "footer"}:
+                        target_semantic = _xml_story_semantic_hash(archive.read(resolved))
+                    else:
+                        # Stable package parts are semantic by role/path; media
+                        # and story parts above deliberately ignore file names.
+                        target_semantic = resolved
+                output.append((source_part, relation_type, mode.casefold(), target_semantic))
+        return sorted(output)
+
+
+def _relationship_source_part(rel_name: str) -> str:
+    if rel_name == "_rels/.rels":
+        return ""
+    directory, filename = posixpath.split(rel_name)
+    parent = posixpath.dirname(directory)
+    return posixpath.join(parent, filename.removesuffix(".rels"))
+
+
+def _xml_story_semantic_hash(payload: bytes) -> str:
+    root = etree.fromstring(payload)
+    instructions = []
+    for node in root.iter():
+        if is_wml(node, "instrText"):
+            instructions.append(" ".join((node.text or "").split()))
+    return _hash({"authored_text": _authored_text_from_root(root), "instructions": instructions})
+
+
+def _authored_text_from_root(root: Any) -> str:
+    output: list[str] = []
+    stack: list[dict[str, bool]] = []
+    for node in root.iter():
+        if is_wml(node, "fldChar"):
+            kind = (_attr(node, "fldCharType") or "").casefold()
+            if kind == "begin":
+                stack.append({"separate": False})
+            elif kind == "separate" and stack:
+                stack[-1]["separate"] = True
+            elif kind == "end" and stack:
+                stack.pop()
+            continue
+        if is_wml(node, "instrText"):
+            continue
+        token = visible_token(node)
+        if token is not None and not any(frame["separate"] for frame in stack):
+            output.append(token)
+    return "".join(output)
+
+
+def _section_semantics(path: str | Path) -> list[Dict[str, Any]]:
+    with zipfile.ZipFile(path) as archive:
+        root = etree.fromstring(archive.read("word/document.xml"))
+    output: list[Dict[str, Any]] = []
+    for section in (node for node in root.iter() if is_wml(node, "sectPr")):
+        page_number = next((child for child in section if is_wml(child, "pgNumType")), None)
+        break_type = next((child for child in section if is_wml(child, "type")), None)
+        page_size = next((child for child in section if is_wml(child, "pgSz")), None)
+        margins = next((child for child in section if is_wml(child, "pgMar")), None)
+        columns = next((child for child in section if is_wml(child, "cols")), None)
+        output.append({
+            "page_number": {
+                "format": _attr(page_number, "fmt") if page_number is not None else None,
+                "start": _attr(page_number, "start") if page_number is not None else None,
+            },
+            "break_type": _attr(break_type, "val") if break_type is not None else None,
+            "different_first_page": any(is_wml(child, "titlePg") for child in section),
+            "header_references": sorted(_attr(child, "type") or "default" for child in section if is_wml(child, "headerReference")),
+            "footer_references": sorted(_attr(child, "type") or "default" for child in section if is_wml(child, "footerReference")),
+            "page_size": sorted((etree.QName(key).localname, value) for key, value in (page_size.attrib.items() if page_size is not None else [])),
+            "margins": sorted((etree.QName(key).localname, value) for key, value in (margins.attrib.items() if margins is not None else [])),
+            "columns": sorted((etree.QName(key).localname, value) for key, value in (columns.attrib.items() if columns is not None else [])),
+        })
+    return output
+
+
+def _bookmark_names(path: str | Path) -> list[str]:
+    inventory = build_native_word_inventory(path)
+    return sorted(item.name for item in inventory.bookmarks if not item.broken)
 
 
 def _has_local(element: Any, name: str) -> bool:

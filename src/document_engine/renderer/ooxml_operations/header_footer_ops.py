@@ -42,12 +42,20 @@ class HeaderFooterOperationHandler:
                 settings = _section_settings(value, section_index)
                 if settings.get("different_first_page") is not None:
                     section.different_first_page_header_footer = bool(settings["different_first_page"])
-                link_policy = str(settings.get("link_to_previous", "preserve"))
+                raw_link_policy = settings.get("link_to_previous", "preserve")
+                link_policy = ("link" if raw_link_policy else "unlink") if isinstance(raw_link_policy, bool) else str(raw_link_policy)
                 patterns = dict(settings.get("patterns") or {})
                 for story_name, story in _stories(section).items():
                     if link_policy != "preserve" and section_index > 0:
                         story.is_linked_to_previous = link_policy == "link"
                     story_type, variant = story_name.split(".", 1)
+                    if bool(settings.get("suppress_page_fields", False)):
+                        for paragraph in story.paragraphs:
+                            removed = _suppress_page_fields(paragraph._p)
+                            for field_type, count in removed.items():
+                                field_delta[field_type] = field_delta.get(field_type, 0) - count
+                            if removed:
+                                written += 1
                     story_patterns = patterns.get(story_type, {})
                     pattern = story_patterns.get(variant) if isinstance(story_patterns, dict) else None
                     if pattern is None:
@@ -105,17 +113,80 @@ def _stories(section: Any) -> dict[str, Any]:
 def _section_settings(value: dict[str, Any], index: int) -> dict[str, Any]:
     result = dict(value)
     result.pop("section_overrides", None)
+    role = "cover" if index == 0 else ("front_matter" if index == 1 else "body")
     for override in value.get("section_overrides", []):
-        if isinstance(override, dict) and int(override.get("index", -1)) == index:
+        if not isinstance(override, dict):
+            continue
+        index_matches = "index" in override and int(override.get("index", -1)) == index
+        role_matches = str(override.get("role", "")) == role
+        if index_matches or role_matches:
             for key, item in override.items():
                 if key == "patterns" and isinstance(item, dict):
                     merged = dict(result.get("patterns") or {})
                     for story, patterns in item.items():
                         merged[story] = {**dict(merged.get(story) or {}), **dict(patterns or {})}
                     result["patterns"] = merged
-                elif key != "index":
+                elif key not in {"index", "role"}:
                     result[key] = item
+    result["section_role"] = role
     return result
+
+
+def _suppress_page_fields(paragraph: Any) -> dict[str, int]:
+    """Remove only PAGE-family fields, leaving adjacent text and media intact."""
+
+    removed: dict[str, int] = {}
+    for child in list(paragraph):
+        if etree.QName(child).localname != "fldSimple":
+            continue
+        instruction = str(child.get(qn("w:instr"), "")).strip()
+        field_type = instruction.split(" ", 1)[0].upper()
+        if field_type in {"PAGE", "NUMPAGES", "SECTIONPAGES"}:
+            paragraph.remove(child)
+            removed[field_type] = removed.get(field_type, 0) + 1
+
+    children = list(paragraph)
+    index = 0
+    while index < len(children):
+        child = children[index]
+        kinds = [
+            str(node.get(qn("w:fldCharType"), "")).casefold()
+            for node in child.iter() if etree.QName(node).localname == "fldChar"
+        ]
+        if "begin" not in kinds:
+            index += 1
+            continue
+        depth = 0
+        end_index = None
+        instruction_parts: list[str] = []
+        for cursor in range(index, len(children)):
+            candidate = children[cursor]
+            for node in candidate.iter():
+                local = etree.QName(node).localname
+                if local == "fldChar":
+                    kind = str(node.get(qn("w:fldCharType"), "")).casefold()
+                    if kind == "begin":
+                        depth += 1
+                    elif kind == "end":
+                        depth -= 1
+                elif local == "instrText" and depth == 1:
+                    instruction_parts.append(node.text or "")
+            if depth == 0:
+                end_index = cursor
+                break
+        if end_index is None:
+            return removed  # Broken fields are handled by the strict field scanner.
+        instruction = " ".join("".join(instruction_parts).split())
+        field_type = instruction.split(" ", 1)[0].upper()
+        if field_type in {"PAGE", "NUMPAGES", "SECTIONPAGES"}:
+            for candidate in children[index:end_index + 1]:
+                if candidate.getparent() is paragraph:
+                    paragraph.remove(candidate)
+            removed[field_type] = removed.get(field_type, 0) + 1
+            children = list(paragraph)
+            continue
+        index = end_index + 1
+    return removed
 
 
 def _write_pattern(paragraph: Any, pattern: str) -> None:

@@ -271,6 +271,12 @@ def _validate_effect_budget(result: Dict[str, Any]) -> Dict[str, Any]:
             issues.append({"code": "effect_budget_exceeded", "effect": name, "expected": expected.get(name, 0), "actual": actual[name]})
     expected_fields = expected.get("field_delta", {})
     for field_type, delta in actual.get("field_delta", {}).items():
+        if (
+            int(delta) < 0
+            and field_type in {"PAGE", "NUMPAGES", "SECTIONPAGES"}
+            and _page_field_suppression_requested(result.get("requested_value"))
+        ):
+            continue
         if abs(int(delta)) > abs(int(expected_fields.get(field_type, 0))):
             issues.append({"code": "field_effect_budget_exceeded", "field_type": field_type, "expected": expected_fields.get(field_type, 0), "actual": delta})
     if expected.get("media_invariant", False) and actual.get("media_changed", False):
@@ -293,6 +299,17 @@ def _validate_effect_budget(result: Dict[str, Any]) -> Dict[str, Any]:
                     "expected": int(expected_value), "actual": int(actual.get("field_delta", {}).get(field_type, 0)),
                 })
     return {"status": "failed" if issues else "passed", "issues": issues}
+
+
+def _page_field_suppression_requested(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    if bool(value.get("suppress_page_fields", False)):
+        return True
+    return any(
+        isinstance(item, dict) and bool(item.get("suppress_page_fields", False))
+        for item in value.get("section_overrides", [])
+    )
 
 
 def _report(

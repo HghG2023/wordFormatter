@@ -31,6 +31,7 @@ def register_refinement_handlers(registry: OperationRegistry) -> None:
     registry.register("numbering.apply_list", numbering)
     registry.register("section.wrap_landscape", SectionOperationHandler())
     registry.register("section.configure_page_numbering", SectionOperationHandler())
+    registry.register("section.configure_regions", SectionOperationHandler())
     registry.register("section.apply_page_setup", SectionOperationHandler())
     registry.register("section.insert_break", SectionOperationHandler())
     registry.register("table.format", TableOperationHandler())

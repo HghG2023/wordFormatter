@@ -28,7 +28,10 @@ _TABLE_PROFILE_KEYS = {
     "cell_margins_twips", "row_break_policy", "long_row_character_threshold",
     "border_preset", "header", "body", "cleanup",
 }
-_IMAGE_PROFILE_KEYS = {"alignment", "space_before_pt", "space_after_pt", "keep_with_next"}
+_IMAGE_PROFILE_KEYS = {
+    "alignment", "space_before_pt", "space_after_pt", "keep_with_next",
+    "paragraph_height_policy",
+}
 _PAPER_SIZES_TWIPS = {
     "A4": (11906, 16838),
     "Letter": (12240, 15840),
@@ -100,6 +103,12 @@ class RefinementConfig:
         "body_page_start": 1,
         "body_start_anchor": "auto",
         "body_section_break": "next_page",
+        "page_numbering": {
+            "enabled": False,
+            "cover": {"component_id": "cover", "visible": False},
+            "front_matter": {"format": "lowerRoman", "start": 1, "visible": True},
+            "body": {"format": "decimal", "start": 1, "visible": True},
+        },
         "page_setup": {
             "enabled": False,
             "apply_to": "all",
@@ -135,6 +144,7 @@ class RefinementConfig:
         "floating_policy": "preserve",
         "min_effective_dpi": 150,
         "low_dpi_action": "review",
+        "paragraph_height_policy": "release_exact_for_inline",
         "preset": "document",
         "presets": default_image_presets(),
     })
@@ -224,6 +234,11 @@ class RefinementConfig:
             raise ValueError("refinement.toc.levels must be [start, end] within 1..9")
         if int(self.field_update.get("timeout_seconds", 0)) <= 0:
             raise ValueError("refinement.field_update.timeout_seconds must be positive")
+        if (
+            "word_com" in {field_backend, fallback}
+            and int(self.field_update.get("timeout_seconds", 0)) > 180
+        ):
+            raise ValueError("refinement.field_update.timeout_seconds must not exceed 180 for Word COM")
         for section in self.plugin_sections():
             payload = getattr(self, section)
             if not isinstance(payload, dict) or "enabled" not in payload:
@@ -240,6 +255,8 @@ class RefinementConfig:
             raise ValueError("refinement.cross_reference.unresolved_action must be review|block|preserve")
         if self.toc.get("existing_policy", "update") not in {"update", "preserve"}:
             raise ValueError("refinement.toc.existing_policy must be update|preserve")
+        if not str(self.toc.get("insertion_anchor", "auto")):
+            raise ValueError("refinement.toc.insertion_anchor must be auto|body_start|a source id")
         for name, value in (
             ("caption", self.caption.get("style_source", "template_or_fallback")),
             ("toc", self.toc.get("style_source", "template_or_fallback")),
@@ -255,6 +272,8 @@ class RefinementConfig:
             raise ValueError("refinement.image.floating_policy currently supports only preserve")
         if self.image.get("low_dpi_action", "review") not in {"review", "block", "ignore"}:
             raise ValueError("refinement.image.low_dpi_action must be review|block|ignore")
+        if self.image.get("paragraph_height_policy", "release_exact_for_inline") not in {"preserve", "release_exact_for_inline"}:
+            raise ValueError("refinement.image.paragraph_height_policy must be preserve|release_exact_for_inline")
         if float(self.image.get("max_width_inches", 0)) <= 0:
             raise ValueError("refinement.image.max_width_inches must be positive")
         if int(self.image.get("min_effective_dpi", 0)) <= 0:
@@ -301,6 +320,7 @@ class RefinementConfig:
         validate_style_fallbacks(self.style_fallbacks)
         if not isinstance(self.front_matter.get("components", []), list):
             raise ValueError("refinement.front_matter.components must be a list")
+        component_ids: set[str] = set()
         for index, component in enumerate(self.front_matter.get("components", [])):
             if not isinstance(component, Mapping):
                 raise ValueError(f"refinement.front_matter.components[{index}] must be an object")
@@ -313,11 +333,20 @@ class RefinementConfig:
                 raise ValueError(f"refinement.front_matter.components[{index}].required_style_roles must be a string list")
             if not isinstance(component.get("allow_sections", False), bool):
                 raise ValueError(f"refinement.front_matter.components[{index}].allow_sections must be boolean")
+            component_id = str(component.get("component_id", "")).strip()
+            if not component_id:
+                raise ValueError(f"refinement.front_matter.components[{index}].component_id is required")
+            if component_id in component_ids:
+                raise ValueError(f"refinement.front_matter.components[{index}].component_id must be unique")
+            component_ids.add(component_id)
+            if component.get("section_role", "front_matter") not in {"cover", "front_matter"}:
+                raise ValueError(f"refinement.front_matter.components[{index}].section_role must be cover|front_matter")
         if not isinstance(self.section.get("breaks", []), list):
             raise ValueError("refinement.section.breaks must be a list")
         break_types = {"next_page", "continuous", "odd_page", "even_page", "nextPage", "oddPage", "evenPage"}
         if self.section.get("body_section_break", "next_page") not in break_types:
             raise ValueError("refinement.section.body_section_break is invalid")
+        _validate_page_numbering(self.section.get("page_numbering", {}), component_ids)
         for index, request in enumerate(self.section.get("breaks", [])):
             if not isinstance(request, Mapping):
                 raise ValueError(f"refinement.section.breaks[{index}] must be an object")
@@ -555,8 +584,43 @@ def _validate_header_footer(value: Any) -> None:
     if not isinstance(overrides, list) or not all(isinstance(item, Mapping) for item in overrides):
         raise ValueError("refinement.header_footer.section_overrides must be an object list")
     for index, override in enumerate(overrides):
-        if int(override.get("index", -1)) < 0:
+        has_index = "index" in override
+        has_role = "role" in override
+        if not has_index and not has_role:
+            raise ValueError(f"refinement.header_footer.section_overrides[{index}] requires index or role")
+        if has_index and int(override.get("index", -1)) < 0:
             raise ValueError(f"refinement.header_footer.section_overrides[{index}].index must be non-negative")
+        role = str(override.get("role", ""))
+        if has_role and role not in {"cover", "front_matter", "body"}:
+            raise ValueError(f"refinement.header_footer.section_overrides[{index}].role is invalid")
+        expected_index = {"cover": 0, "front_matter": 1, "body": 2}.get(role)
+        if has_index and has_role and int(override["index"]) != expected_index:
+            raise ValueError(f"refinement.header_footer.section_overrides[{index}] has conflicting index/role")
+        for key in ("suppress_page_fields",):
+            if key in override and not isinstance(override[key], bool):
+                raise ValueError(f"refinement.header_footer.section_overrides[{index}].{key} must be boolean")
+        if "link_to_previous" in override and override["link_to_previous"] not in {True, False, "preserve", "link", "unlink"}:
+            raise ValueError(f"refinement.header_footer.section_overrides[{index}].link_to_previous is invalid")
+
+
+def _validate_page_numbering(value: Any, component_ids: set[str]) -> None:
+    if not isinstance(value, Mapping) or not isinstance(value.get("enabled"), bool):
+        raise ValueError("refinement.section.page_numbering must be an object with enabled")
+    for role in ("cover", "front_matter", "body"):
+        item = value.get(role)
+        if not isinstance(item, Mapping):
+            raise ValueError(f"refinement.section.page_numbering.{role} must be an object")
+        if not isinstance(item.get("visible", role != "cover"), bool):
+            raise ValueError(f"refinement.section.page_numbering.{role}.visible must be boolean")
+    cover_id = str(value.get("cover", {}).get("component_id", ""))
+    if value.get("enabled") and cover_id and component_ids and cover_id not in component_ids:
+        raise ValueError("refinement.section.page_numbering.cover.component_id is not a configured component")
+    for role in ("front_matter", "body"):
+        item = value[role]
+        if str(item.get("format", "")) not in {"lowerRoman", "upperRoman", "decimal"}:
+            raise ValueError(f"refinement.section.page_numbering.{role}.format is invalid")
+        if int(item.get("start", 0)) <= 0:
+            raise ValueError(f"refinement.section.page_numbering.{role}.start must be positive")
 
 
 def resolve_refinement_config(
@@ -595,6 +659,10 @@ def _normalize_legacy_config(payload: Mapping[str, Any]) -> Dict[str, Any]:
 
     result = deepcopy(dict(payload))
     section = result.get("section")
+    if isinstance(section, Mapping):
+        normalized_section = dict(section)
+        result["section"] = normalized_section
+        section = normalized_section
     if isinstance(section, Mapping) and isinstance(section.get("page_setup"), Mapping):
         normalized_section = dict(section)
         page_setup = dict(section["page_setup"])
@@ -605,6 +673,20 @@ def _normalize_legacy_config(payload: Mapping[str, Any]) -> Dict[str, Any]:
             page_setup.setdefault("height_twips", height)
         normalized_section["page_setup"] = page_setup
         result["section"] = normalized_section
+    front_matter = result.get("front_matter")
+    if isinstance(front_matter, Mapping) and isinstance(front_matter.get("components"), list):
+        normalized_front = dict(front_matter)
+        normalized_components = []
+        for index, component in enumerate(front_matter.get("components", [])):
+            if not isinstance(component, Mapping):
+                normalized_components.append(component)
+                continue
+            item = dict(component)
+            item.setdefault("component_id", f"component_{index + 1}")
+            item.setdefault("section_role", "cover" if index == 0 and item.get("position", "document_start") == "document_start" else "front_matter")
+            normalized_components.append(item)
+        normalized_front["components"] = normalized_components
+        result["front_matter"] = normalized_front
     caption = result.get("caption")
     if isinstance(caption, Mapping):
         normalized_caption = dict(caption)

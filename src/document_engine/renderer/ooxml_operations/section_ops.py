@@ -29,6 +29,8 @@ class SectionOperationHandler:
                 return _insert_explicit_break(operation, locator)
             if name == "section.configure_page_numbering":
                 return _configure_page_numbering(operation, locator)
+            if name == "section.configure_regions":
+                return _configure_regions(operation, locator)
             table = locator.resolve(first_source_ref(operation), expected_kind="table", verify_fingerprint=False)
             element = table._tbl
             previous, following = element.getprevious(), element.getnext()
@@ -97,6 +99,94 @@ def _configure_page_numbering(operation: Dict[str, Any], locator: SourceLocator)
         "body_format": body_format,
         "body_start": body_start,
     }, {"section_delta": 1, "paragraph_delta": 1}, [{"kind": "page_numbering", "status": "written"}]
+
+
+def _configure_regions(operation: Dict[str, Any], locator: SourceLocator):
+    boundary = locator.resolve(first_source_ref(operation), expected_kind="paragraph", verify_fingerprint=False)
+    body_start = boundary._p
+    body = body_start.getparent()
+    value = dict(operation.get("value") or {})
+    component_id = str(value.get("cover_component_id", ""))
+    marker_name = f"wf_component_{''.join(character if character.isalnum() or character == '_' else '_' for character in component_id)}"[:40]
+    bookmark_start = next(
+        (node for node in body.iter() if etree.QName(node).localname == "bookmarkStart" and node.get(qn("w:name")) == marker_name),
+        None,
+    )
+    if bookmark_start is None:
+        raise SourceReferenceError("The configured cover component bookmark is missing", details={"component_id": component_id})
+    bookmark_id = str(bookmark_start.get(qn("w:id"), ""))
+    bookmark_end = next(
+        (node for node in body.iter() if etree.QName(node).localname == "bookmarkEnd" and str(node.get(qn("w:id"), "")) == bookmark_id),
+        None,
+    )
+    if bookmark_end is None or bookmark_end.getparent() is not body:
+        raise SourceReferenceError("The cover component boundary is not a deterministic body-level range")
+    final_section = next((child for child in reversed(list(body)) if etree.QName(child).localname == "sectPr"), None)
+    if final_section is None:
+        raise SourceReferenceError("Document has no final section properties")
+    before_body = body_start.getprevious()
+    after_cover = bookmark_end.getnext()
+    if (
+        _marker_is(after_cover, "F0F0F0F6")
+        and _marker_is(before_body, "F0F0F0F2")
+        and _section_page_numbering(final_section) == _numbering_tuple(value.get("body", {}), "decimal", 1)
+    ):
+        return {
+            "status": "reused", "roles": ["cover", "front_matter", "body"],
+        }, {"section_delta": 0, "paragraph_delta": 0}, [{"kind": "page_regions", "status": "reused"}]
+
+    front = dict(value.get("front_matter") or {})
+    body_policy = dict(value.get("body") or {})
+    cover_section = deepcopy(final_section)
+    front_section = deepcopy(final_section)
+    _remove_page_numbering(cover_section)
+    _set_page_numbering(front_section, str(front.get("format", "lowerRoman")), max(1, int(front.get("start", 1))))
+    _set_page_numbering(final_section, str(body_policy.get("format", "decimal")), max(1, int(body_policy.get("start", 1))))
+    _set_break_type(cover_section, "next_page")
+    _set_break_type(front_section, str(value.get("break_type", "next_page")))
+    cover_marker = _section_break_paragraph(cover_section)
+    cover_marker.set(qn("w:rsidR"), "F0F0F0F6")
+    body_marker = _section_break_paragraph(front_section)
+    body_marker.set(qn("w:rsidR"), "F0F0F0F2")
+    body.insert(body.index(bookmark_end) + 1, cover_marker)
+    body.insert(body.index(body_start), body_marker)
+    locator.register_generated(f"page-regions:{operation.get('operation_id')}", (cover_marker, body_marker))
+    sections = _section_role_inventory(locator)
+    return {
+        "status": "written", "roles": ["cover", "front_matter", "body"],
+        "sections": sections,
+    }, {"section_delta": 2, "paragraph_delta": 2}, [{"kind": "page_regions", "status": "written", "sections": sections}]
+
+
+def _numbering_tuple(value: Any, default_format: str, default_start: int) -> tuple[str, int]:
+    item = dict(value or {})
+    return str(item.get("format", default_format)), max(1, int(item.get("start", default_start)))
+
+
+def _marker_is(element: Any, rsid: str) -> bool:
+    return element is not None and etree.QName(element).localname == "p" and element.get(qn("w:rsidR")) == rsid
+
+
+def _remove_page_numbering(section_properties: Any) -> None:
+    for child in list(section_properties):
+        if etree.QName(child).localname == "pgNumType":
+            section_properties.remove(child)
+
+
+def _section_role_inventory(locator: SourceLocator) -> list[Dict[str, Any]]:
+    output = []
+    sections = [node for node in locator.document._element.iter() if etree.QName(node).localname == "sectPr"]
+    for index, section in enumerate(sections):
+        numbering = _section_page_numbering(section)
+        output.append({
+            "index": index,
+            "role": "cover" if index == 0 else ("front_matter" if index == 1 else "body"),
+            "page_number_format": numbering[0] if numbering else None,
+            "page_number_start": numbering[1] if numbering else None,
+            "different_first_page": any(etree.QName(child).localname == "titlePg" for child in section),
+            "break_type": next((_attr(child, "val") for child in section if etree.QName(child).localname == "type"), "continuous"),
+        })
+    return output
 
 
 def _apply_page_setup(operation: Dict[str, Any], locator: SourceLocator):
