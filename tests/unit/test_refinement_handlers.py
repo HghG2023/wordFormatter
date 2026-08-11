@@ -67,6 +67,50 @@ def _refs(locator: SourceLocator):
     return paragraphs, table, figure
 
 
+def test_character_profiles_after_omml_use_shared_wml_coordinates(tmp_path: Path) -> None:
+    path = tmp_path / "character-profile-after-formula.docx"
+    document = Document()
+    paragraph = document.add_paragraph()
+    paragraph.add_run("prefix ")
+    formula = OxmlElement("m:oMath")
+    formula_run = OxmlElement("m:r")
+    formula_text = OxmlElement("m:t")
+    formula_text.text = "FORMULA-TEXT-MUST-NOT-OFFSET-WML"
+    formula_run.append(formula_text)
+    formula.append(formula_run)
+    paragraph._p.append(formula)
+    paragraph.add_run("1000 mm tail")
+    document.save(path)
+
+    locator = SourceLocator(path)
+    source_ref = next(item.source_ref for item in locator.blocks.values() if item.kind == "paragraph")
+    first = execute_operation(
+        _operation(
+            "micro.apply_character_profile",
+            "profile-number",
+            source_ref,
+            span={"start": 7, "end": 11},
+            value={"expected_text": "1000", "properties": {"font.ascii": "Times New Roman"}},
+        ),
+        locator,
+    )
+    adjacent = execute_operation(
+        _operation(
+            "micro.apply_character_profile",
+            "profile-space",
+            source_ref,
+            span={"start": 11, "end": 12},
+            value={"expected_text": " ", "properties": {"font.ascii": "Times New Roman"}},
+        ),
+        locator,
+    )
+
+    assert first.status == adjacent.status == "success"
+    resolved = locator.resolve_run_span(source_ref, {"start": 0, "end": 19})
+    assert resolved.visible_text == "prefix 1000 mm tail"
+    assert any(etree.QName(node).localname == "oMath" for node in locator.document._element.iter())
+
+
 def test_numbering_table_section_image_and_paragraph_handlers(tmp_path: Path) -> None:
     path = tmp_path / "handlers.docx"
     _fixture(path)

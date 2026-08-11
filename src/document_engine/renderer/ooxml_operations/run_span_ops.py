@@ -12,6 +12,7 @@ from document_engine.refinement.contracts import TextSpan
 from document_engine.refinement.micro_typography.segmentation.grapheme_segmenter import grapheme_boundaries
 from document_engine.renderer.source_locator import ResolvedRunSpan, SourceLocator
 from document_engine.utils.errors import SourceReferenceError
+from document_engine.utils.wml_text import visible_token
 
 from .base import execute_safely, first_source_ref
 
@@ -221,15 +222,7 @@ def _all_text_nodes(paragraph: Any) -> list[tuple[Any, int, int]]:
     result = []
     position = 0
     for node in paragraph.iter():
-        local = etree.QName(node).localname
-        value = (
-            node.text or "" if local == "t" else
-            "\t" if local == "tab" else
-            "\n" if local in {"br", "cr"} else
-            "‑" if local == "noBreakHyphen" else
-            "\u00ad" if local == "softHyphen" else
-            None
-        )
+        value = visible_token(node)
         if value is None:
             continue
         run = node
