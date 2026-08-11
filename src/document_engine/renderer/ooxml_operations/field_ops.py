@@ -10,6 +10,7 @@ from lxml import etree
 from document_engine.refinement.contracts import TextSpan
 from document_engine.renderer.source_locator import ResolvedRunSpan, SourceLocator
 from document_engine.utils.errors import SourceReferenceError
+from document_engine.utils.wml_text import visible_token as shared_visible_token
 
 from .base import execute_safely, first_source_ref
 
@@ -411,18 +412,7 @@ def _field_exists_at_span(paragraph: Any, span: TextSpan, instruction: str) -> b
 
 
 def _visible_token(element: Any) -> str | None:
-    local = etree.QName(element).localname
-    if local == "t":
-        return element.text or ""
-    if local == "tab":
-        return "\t"
-    if local in {"br", "cr"}:
-        return "\n"
-    if local == "noBreakHyphen":
-        return "‑"
-    if local == "softHyphen":
-        return "\u00ad"
-    return None
+    return shared_visible_token(element)
 
 
 def _run_with_rpr(rpr: Any) -> Any:
@@ -436,14 +426,8 @@ def _paragraph_text_nodes(resolved: ResolvedRunSpan):
     locator_nodes = []
     position = 0
     for node in resolved.paragraph._p.iter():
-        local = etree.QName(node).localname
-        if local == "t":
-            text = node.text or ""
-        elif local == "tab":
-            text = "\t"
-        elif local in {"br", "cr"}:
-            text = "\n"
-        else:
+        text = _visible_token(node)
+        if text is None:
             continue
         run = node
         while run is not None and etree.QName(run).localname != "r":

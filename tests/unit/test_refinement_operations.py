@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from docx import Document
+from docx.oxml import OxmlElement
 
 from document_engine.refinement.native_inventory import build_native_word_inventory
 from document_engine.renderer.operation_executor import execute_operation
@@ -83,6 +84,42 @@ def test_bookmark_seq_ref_and_span_handlers_preserve_context(tmp_path: Path) -> 
     assert [field.field_type for field in inventory.fields] == ["SEQ", "REF"]
     assert [bookmark.name for bookmark in inventory.bookmarks] == ["wf_figure_test"]
     assert reopened.paragraphs[1].runs[-1].text.endswith(" 系统架构")
+
+
+def test_ref_field_after_omml_does_not_duplicate_run_suffix(tmp_path: Path) -> None:
+    source = tmp_path / "ref-after-formula.docx"
+    output = tmp_path / "ref-after-formula-output.docx"
+    document = Document()
+    paragraph = document.add_paragraph()
+    paragraph.add_run("prefix ")
+    formula = OxmlElement("m:oMath")
+    formula_run = OxmlElement("m:r")
+    formula_text = OxmlElement("m:t")
+    formula_text.text = "FORMULA-TEXT-MUST-NOT-OFFSET-WML"
+    formula_run.append(formula_text)
+    formula.append(formula_run)
+    paragraph._p.append(formula)
+    paragraph.add_run("see 2-1 shown.")
+    document.save(source)
+
+    locator = SourceLocator(source)
+    source_ref = locator.blocks["src_000001"].source_ref
+    result = execute_operation(
+        _operation(
+            "field.create_ref",
+            "ref-after-formula",
+            source_ref,
+            value={"instruction": "REF wf_figure_test \\h", "cached_result": "2-1"},
+            span={"start": 11, "end": 14},
+        ),
+        locator,
+    )
+    assert result.status == "success"
+    locator.document.save(output)
+
+    reopened = Document(output)
+    assert reopened.paragraphs[0].text == "prefix see 2-1 shown."
+    assert [field.field_type for field in build_native_word_inventory(output).fields] == ["REF"]
 
 
 def test_update_on_open_reports_stale_not_fresh(tmp_path: Path) -> None:
