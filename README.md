@@ -124,6 +124,7 @@ Web 正式路径固定使用 Responses API JSON Schema：`deepseek-flash` 处理
 ## 文档
 
 - [本机 Web 手动操作手册](docs/manual-web-workbench.zh-CN.md)
+- [代码导航与完整函数/类索引](docs/code-reference/README.md)
 - [系统架构](docs/architecture.md)
 - [CLI 与工作流](docs/usage.md)
 - [模板 Profile](docs/template_profile_spec.md)
