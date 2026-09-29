@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import yaml
+import ipaddress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
@@ -168,7 +169,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional roles that must exist; omitted roles are candidates only and do not block template registration.",
     )
     build_template.add_argument("--force", action="store_true")
-    build_template.add_argument("--provider", choices=["rule-only", "openai", "dashscope", "openai-compatible"], default="rule-only")
+    build_template.add_argument("--provider", choices=["rule-only", "openai", "dashscope", "deepseek", "openai-compatible"], default="rule-only")
     build_template.add_argument("--provider-config", help="UTF-8 JSON containing non-secret provider settings.")
     build_template.add_argument("--full-scan-paragraph-limit", type=int, default=400)
     build_template.add_argument("--max-sampled-paragraphs", type=int, default=240)
@@ -197,12 +198,56 @@ def build_parser() -> argparse.ArgumentParser:
     inspect_docx = subparsers.add_parser("inspect-docx", help="Validate and inventory a DOCX package without modifying it.")
     inspect_docx.add_argument("--input", required=True)
     inspect_docx.add_argument("--output")
+
+    capability = subparsers.add_parser("capability", help="List or describe isolated formatting capabilities.")
+    capability_sub = capability.add_subparsers(dest="capability_command", required=True)
+    capability_sub.add_parser("list")
+    capability_describe = capability_sub.add_parser("describe")
+    capability_describe.add_argument("capability_id")
+
+    web = subparsers.add_parser("web", help="Start the local-only Web workbench.")
+    web.add_argument("--host", default="127.0.0.1")
+    web.add_argument("--port", type=int, default=8765)
+    web.add_argument("--state-root", default=str(Path(os.getenv("LOCALAPPDATA", Path.home())) / "WordFormatter"))
+    web.add_argument("--open-browser", action="store_true")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "capability":
+        from document_engine.application.capabilities import CAPABILITY_MANIFESTS, list_capabilities
+
+        if args.capability_command == "list":
+            print(json.dumps(list_capabilities(), ensure_ascii=False, indent=2))
+            return 0
+        manifest = CAPABILITY_MANIFESTS.get(args.capability_id)
+        if manifest is None:
+            parser.error(f"unknown capability: {args.capability_id}")
+        print(json.dumps(manifest.to_dict(), ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "web":
+        try:
+            address = ipaddress.ip_address(args.host)
+        except ValueError:
+            if args.host != "localhost":
+                parser.error("--host must be a loopback address; remote binding requires an authentication module")
+        else:
+            if not address.is_loopback:
+                parser.error("--host must be loopback; remote binding requires an authentication module")
+        try:
+            import uvicorn
+            from document_engine.webapp import create_app
+        except ImportError as exc:
+            parser.error(f"Web dependencies are missing: {exc}. Install with pip install -e .[web]")
+        if args.open_browser:
+            import threading
+            import webbrowser
+
+            threading.Timer(0.8, lambda: webbrowser.open(f"http://{args.host}:{args.port}")).start()
+        uvicorn.run(create_app(args.state_root), host=args.host, port=args.port)
+        return 0
     if args.command == "build-template":
         required = _split_csv(args.required_semantic_ids)
         normalized_provider = normalize_provider_type(args.provider)
@@ -336,7 +381,7 @@ def _add_common_process_arguments(command: argparse.ArgumentParser) -> None:
     command.add_argument("--recognition-mode", choices=["hybrid-strict", "hybrid-permissive", "rules-only", "external-file"])
     command.add_argument(
         "--provider",
-        choices=["rule-only", "openai", "dashscope", "openai-compatible", "external-file"],
+        choices=["rule-only", "openai", "dashscope", "deepseek", "openai-compatible", "external-file"],
         help="Provider alias. Selecting an AI provider implies hybrid-permissive unless recognition mode is explicit.",
     )
     command.add_argument("--provider-config", help="UTF-8 JSON containing non-secret provider settings.")
@@ -375,7 +420,7 @@ def _config_from_args(args: argparse.Namespace) -> EngineConfig:
     provider_type = normalize_provider_type(args.provider or os.getenv("WORDFORMATTER_AI_PROVIDER", ""))
     recognition_mode = args.recognition_mode
     if recognition_mode is None:
-        if provider_type in {"openai", "dashscope", "openai-compatible"}:
+        if provider_type in {"openai", "dashscope", "deepseek", "openai-compatible"}:
             recognition_mode = "hybrid-permissive"
         elif provider_type == "external-file":
             recognition_mode = "external-file"

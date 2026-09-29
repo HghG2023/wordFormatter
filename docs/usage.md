@@ -149,9 +149,21 @@ wordformatter inspect-docx --input input.docx --output output\inventory.json
 
 - `openai`：使用 `OPENAI_API_KEY`。
 - `dashscope`：使用 `DASHSCOPE_API_KEY`，模型和地址可由 `DASHSCOPE_MODEL`、`DASHSCOPE_BASE_URL` 覆盖。
+- `deepseek`：使用 `DEEPSEEK_API_KEY`，默认 `deepseek-flash` 与 `https://api.deepseek.com`。
 - `openai-compatible`：使用 `WORDFORMATTER_AI_API_KEY`、`WORDFORMATTER_AI_MODEL`、`WORDFORMATTER_AI_BASE_URL`。
 
-`--provider-config` 只接受受支持的非敏感 JSON 字段。包含实际 API key、token、secret 或 password 的配置会被拒绝。`thinking_mode` 接受 `provider_default`、`enabled` 或 `disabled`；DeepSeek 的严格运行应同时使用 `api_style: chat-completions` 与 `thinking_mode: disabled`。非默认 thinking 模式不支持 `responses` 路径，配置时会直接报错而不会静默忽略。
+`--provider-config` 只接受受支持的非敏感 JSON 字段。包含实际 API key、token、secret 或 password 的配置会被拒绝。Web 的 DeepSeek 路径使用 Responses API JSON Schema；Flash 风险样本自动升级 `deepseek-v4-pro`，仍不确定时进入人工预审。
+
+## 本机 Web
+
+```powershell
+python -m pip install -e ".[web]"
+wordformatter web --host 127.0.0.1 --port 8765 --open-browser
+```
+
+未配置认证模块时只能监听 loopback。任务依次经过上传安全检查、云调用确认、语义预审、执行、验证和最终 hash 确认。正式发布物是 DOCX 与审计 ZIP；PDF 路由保留但返回 `501 PDF_NOT_IMPLEMENTED`。
+
+从安装、密钥配置、每个页面按钮、人工复核到正式下载的逐步说明见[本机 Web 手动操作手册](manual-web-workbench.zh-CN.md)。
 
 ## 退出码与自动化判断
 

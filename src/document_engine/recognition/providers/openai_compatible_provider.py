@@ -39,6 +39,16 @@ class ProviderProfile:
 
 
 PROVIDER_PROFILES: dict[str, ProviderProfile] = {
+    "deepseek": ProviderProfile(
+        provider_type="deepseek",
+        api_key_env="DEEPSEEK_API_KEY",
+        model_env="DEEPSEEK_MODEL",
+        base_url_env="DEEPSEEK_BASE_URL",
+        default_model="deepseek-flash",
+        default_base_url="https://api.deepseek.com",
+        api_style="responses",
+        structured_output="json-schema",
+    ),
     "openai": ProviderProfile(
         provider_type="openai",
         api_key_env="OPENAI_API_KEY",
@@ -84,6 +94,8 @@ ALLOWED_PROVIDER_CONFIG_KEYS = {
     "structured_output",
     "thinking_mode",
     "timeout",
+    "flash_model",
+    "pro_model",
 }
 
 
@@ -236,11 +248,16 @@ class OpenAICompatibleProvider:
         self.max_response_bytes = settings.max_response_bytes
         self.event_sink = event_sink
         self.audit_log: list[dict[str, Any]] = []
+        self.last_response_metadata: dict[str, str] = {}
         if client is not None:
             self.client = client
             return
         source = environ if environ is not None else os.environ
-        key = api_key or source.get("WORDFORMATTER_AI_API_KEY") or source.get(settings.api_key_env)
+        key = (
+            api_key or source.get(settings.api_key_env)
+            if settings.provider_type == "deepseek"
+            else api_key or source.get("WORDFORMATTER_AI_API_KEY") or source.get(settings.api_key_env)
+        )
         if not key:
             raise DocumentEngineError(
                 f"API key is not configured; set {settings.api_key_env} or WORDFORMATTER_AI_API_KEY.",
@@ -454,6 +471,10 @@ class OpenAICompatibleProvider:
                 **kwargs,
             )
             output_text = _chat_output_text(response)
+        self.last_response_metadata = {
+            "model": str(getattr(response, "model", self.model) or self.model),
+            "system_fingerprint": str(getattr(response, "system_fingerprint", "") or ""),
+        }
         if not isinstance(output_text, str) or not output_text.strip():
             raise DecisionContractError("Provider response text is missing.")
         return output_text

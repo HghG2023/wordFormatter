@@ -29,6 +29,7 @@ def build_render_tree(
     preserve_text: bool = True,
     rewrite_numbering: bool = False,
     direct_formatting_policy: str = "safe",
+    selected_capabilities: list[str] | None = None,
 ) -> RenderTree:
     """Compile a validated semantic tree into deterministic operations."""
 
@@ -36,6 +37,8 @@ def build_render_tree(
     if direct_formatting_policy not in {"none", "safe", "aggressive"}:
         raise ValueError(f"Unsupported direct formatting policy: {direct_formatting_policy}")
     bindings = binding_index(style_bindings) if style_bindings else {}
+    strict_scope = selected_capabilities is not None
+    selected = set(selected_capabilities or [])
     numbering = NumberingEngine(template_profile.numbering).number(document_tree)
     layout_engine = LayoutEngine(template_profile.layout)
     render_tree = RenderTree(
@@ -47,6 +50,8 @@ def build_render_tree(
             "direct_formatting_policy": direct_formatting_policy,
             "capability_report": analyze_profile_capabilities(template_profile),
             "numbering_mode": "metadata_only",
+            "scope_policy": "strict-selected" if strict_scope else "legacy-all",
+            "selected_capabilities": sorted(selected),
         },
         numbering=numbering,
         caption_library=CaptionEngine().bind(document_tree),
@@ -89,11 +94,19 @@ def build_render_tree(
                 keep_with_next_for_caption_pair=node_id in caption_pair_keep_next,
             )
         )
+        if strict_scope:
+            from document_engine.application.capabilities import node_capability
+
+            capability_id = node_capability(node.node_type, role)
+            if capability_id not in selected:
+                operations = [RenderOperation("preserve_object", node.source_refs, True, node_id, critical=False)] if node.node_type != "document" else []
         for operation in operations:
             operation.operation_id = f"op_{operation_counter:06d}"
             operation.source_id = source_id_of(node.source_refs[0]) if node.source_refs else ""
             operation.preconditions.setdefault("expected_node_type", node.node_type)
             operation.metadata.update({"semantic_role": role})
+            if strict_scope:
+                operation.metadata["capability_id"] = node_capability(node.node_type, role)
             operation_counter += 1
         number = numbering.get(node.node_id, {})
         display_text = node.text  # Numbering rewrite is deliberately disabled.

@@ -71,6 +71,19 @@ def compare_refinement_integrity(source_docx: str | Path, output_docx: str | Pat
         issues.append({"code": "media_invariant_violated", "blocking": enforce_unplanned})
     before_relationships = _relationship_targets(source_docx)
     after_relationships = _relationship_targets(output_docx)
+    before_protected = _protected_semantics(source_docx)
+    after_protected = _protected_semantics(output_docx)
+    if before_protected != after_protected:
+        issues.append({
+            "code": "protected_object_semantics_changed",
+            "before_hash": _hash(before_protected),
+            "after_hash": _hash(after_protected),
+            "changed_kinds": sorted(
+                key for key in set(before_protected) | set(after_protected)
+                if before_protected.get(key) != after_protected.get(key)
+            ),
+            "blocking": enforce_unplanned,
+        })
     relationship_differences = _relationship_differences(source_docx, output_docx)
     unapproved_relationship_differences = [
         item for item in relationship_differences
@@ -127,6 +140,11 @@ def compare_refinement_integrity(source_docx: str | Path, output_docx: str | Pat
             "unapproved_change_count": len(unapproved_relationship_differences),
             "before_hash": _hash(before_relationships),
             "after_hash": _hash(after_relationships),
+        },
+        "protected_semantics": {
+            "invariant": before_protected == after_protected,
+            "before_hash": _hash(before_protected),
+            "after_hash": _hash(after_protected),
         },
         "package_validation": package_report,
         "issues": issues,
@@ -229,6 +247,8 @@ def compare_post_finalize_integrity(pre_finalize_docx: str | Path, output_docx: 
     after_sections = _section_semantics(output_docx)
     before_bookmarks = _bookmark_names(pre_finalize_docx)
     after_bookmarks = _bookmark_names(output_docx)
+    before_protected = _protected_semantics(pre_finalize_docx)
+    after_protected = _protected_semantics(output_docx)
     issues: list[Dict[str, Any]] = []
     if before_text != after_text:
         issues.append({
@@ -257,6 +277,11 @@ def compare_post_finalize_integrity(pre_finalize_docx: str | Path, output_docx: 
             "code": "post_finalize_bookmark_semantics_changed", "blocking": True,
             "before_hash": _hash(before_bookmarks), "after_hash": _hash(after_bookmarks),
         })
+    if before_protected != after_protected:
+        issues.append({
+            "code": "post_finalize_protected_object_semantics_changed", "blocking": True,
+            "before_hash": _hash(before_protected), "after_hash": _hash(after_protected),
+        })
     package_report = validate_docx_package(output_docx)
     for issue in package_report.get("issues", []):
         issues.append({**issue, "blocking": bool(issue.get("blocking", True))})
@@ -273,6 +298,7 @@ def compare_post_finalize_integrity(pre_finalize_docx: str | Path, output_docx: 
         "relationship_semantics_hash": {"before": _hash(before_relationships), "after": _hash(after_relationships)},
         "section_semantics": {"before": before_sections, "after": after_sections},
         "bookmark_semantics_hash": {"before": _hash(before_bookmarks), "after": _hash(after_bookmarks)},
+        "protected_semantics_hash": {"before": _hash(before_protected), "after": _hash(after_protected)},
         "package_validation": package_report,
         "issues": issues,
     }
@@ -788,6 +814,73 @@ def _semantic_relationships(path: str | Path) -> list[tuple[str, str, str, str]]
                         target_semantic = resolved
                 output.append((source_part, relation_type, mode.casefold(), target_semantic))
         return sorted(output)
+
+
+def _protected_semantics(path: str | Path) -> dict[str, list[str]]:
+    """Canonical hashes for structures that formatting must not reinterpret."""
+
+    protected_tags = {
+        "ins": "revisions", "del": "revisions", "moveFrom": "revisions", "moveTo": "revisions",
+        "sdt": "content_controls", "object": "ole_objects",
+        "commentRangeStart": "comment_ranges", "commentRangeEnd": "comment_ranges",
+        "commentReference": "comment_ranges",
+    }
+    output: dict[str, list[str]] = {
+        "revisions": [], "content_controls": [], "ole_objects": [], "comment_ranges": [],
+        "comments": [], "footnotes": [], "endnotes": [], "formulas": [],
+        "external_relationships": [], "embedded_payloads": [], "macros": [], "signatures": [],
+    }
+    with zipfile.ZipFile(path) as archive:
+        names = set(archive.namelist())
+        for part_name in sorted(name for name in names if name.startswith("word/") and name.endswith(".xml")):
+            try:
+                root = etree.fromstring(archive.read(part_name))
+            except etree.XMLSyntaxError:
+                continue
+            if part_name == "word/comments.xml":
+                output["comments"].append(_canonical_xml_hash(root))
+            if part_name == "word/footnotes.xml":
+                output["footnotes"].append(_canonical_xml_hash(root))
+            if part_name == "word/endnotes.xml":
+                output["endnotes"].append(_canonical_xml_hash(root))
+            for node in root.iter():
+                local = etree.QName(node).localname
+                namespace = etree.QName(node).namespace
+                kind = protected_tags.get(local) if namespace == W_NS else None
+                if kind:
+                    output[kind].append(f"{part_name}:{_canonical_xml_hash(node)}")
+                if namespace == "http://schemas.openxmlformats.org/officeDocument/2006/math" and local in {"oMath", "oMathPara"}:
+                    output["formulas"].append(f"{part_name}:{_canonical_xml_hash(node)}")
+        for rel_name in sorted(name for name in names if name.endswith(".rels")):
+            try:
+                root = etree.fromstring(archive.read(rel_name))
+            except etree.XMLSyntaxError:
+                continue
+            for node in root:
+                if str(node.get("TargetMode", "")).casefold() == "external":
+                    output["external_relationships"].append(_hash({
+                        "part": rel_name,
+                        "type": str(node.get("Type", "")),
+                        "target": str(node.get("Target", "")),
+                    }))
+        for name in sorted(names):
+            if name.startswith("word/embeddings/") and not name.endswith("/"):
+                output["embedded_payloads"].append(f"sha256:{hashlib.sha256(archive.read(name)).hexdigest()}")
+            elif name == "word/vbaProject.bin":
+                output["macros"].append(f"sha256:{hashlib.sha256(archive.read(name)).hexdigest()}")
+            elif name.startswith("_xmlsignatures/") and not name.endswith("/"):
+                output["signatures"].append(f"sha256:{hashlib.sha256(archive.read(name)).hexdigest()}")
+    return {key: sorted(values) for key, values in output.items()}
+
+
+def _canonical_xml_hash(node: Any) -> str:
+    clone = etree.fromstring(etree.tostring(node))
+    for item in clone.iter():
+        for key in list(item.attrib):
+            if etree.QName(key).localname.startswith("rsid"):
+                item.attrib.pop(key, None)
+    payload = etree.tostring(clone, method="c14n")
+    return f"sha256:{hashlib.sha256(payload).hexdigest()}"
 
 
 def _relationship_source_part(rel_name: str) -> str:

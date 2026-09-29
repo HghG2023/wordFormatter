@@ -8,7 +8,7 @@ from document_engine.utils.errors import DecisionContractError
 
 
 class CallbackDecisionProvider:
-    """Inject a future Agent/Skill callable without leaking its objects downstream."""
+    """Inject a process-local classifier callable without leaking its objects downstream."""
 
     provider_type = "callback"
 

@@ -19,16 +19,23 @@ def validate_render_tree(render_tree: RenderTree) -> List[Dict[str, object]]:
 
     supported_operations = registered_operation_names()
     preserve_text = bool(render_tree.config.get("preserve_text", True))
+    strict_scope = render_tree.config.get("scope_policy") == "strict-selected"
+    selected_capabilities = set(render_tree.config.get("selected_capabilities", []))
     for node_id, node in render_tree.nodes.items():
         if node.node_id != node_id:
             issues.append({"code": "node_id_key_mismatch", "node_id": node_id})
         operation_names = {operation.operation for operation in node.operations}
-        if node.semantic_role in PARAGRAPH_ROLES:
+        selected_for_write = True
+        if strict_scope:
+            from document_engine.application.capabilities import node_capability
+
+            selected_for_write = node_capability(node.node_type, node.semantic_role) in selected_capabilities
+        if node.semantic_role in PARAGRAPH_ROLES and selected_for_write:
             if not node.render.get("style_binding"):
                 issues.append({"code": "style_binding_missing", "node_id": node_id, "semantic_role": node.semantic_role})
             if "apply_paragraph_style" not in operation_names:
                 issues.append({"code": "style_apply_operation_missing", "node_id": node_id, "semantic_role": node.semantic_role})
-        elif node.semantic_role in TABLE_ROLES:
+        elif node.semantic_role in TABLE_ROLES and selected_for_write:
             if not node.render.get("style_binding"):
                 issues.append({"code": "style_binding_missing", "node_id": node_id, "semantic_role": node.semantic_role})
             if "apply_table_style" not in operation_names:

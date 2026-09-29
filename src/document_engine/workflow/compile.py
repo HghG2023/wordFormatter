@@ -235,6 +235,12 @@ def compile_workspace(
             )
             refinement_orchestrator = RefinementOrchestrator()
             refinement_plan = refinement_orchestrator.plan(refinement_context)
+            if manifest.config.scope_policy == "strict-selected" and manifest.config.capability_config:
+                from document_engine.application.capabilities import apply_object_overrides
+
+                override_report = apply_object_overrides(refinement_plan, manifest.config.capability_config)
+                if override_report:
+                    audit_log.append({"stage": "capability_object_overrides", "status": "passed", "items": override_report})
             micro_plugin = refinement_orchestrator.plugins.get("micro_typography")
             if micro_plugin and getattr(micro_plugin, "last_analysis", None) is not None:
                 _write_micro_typography_sidecars(root, artifacts, micro_plugin.last_analysis, micro_plugin.last_plan)
@@ -252,6 +258,12 @@ def compile_workspace(
         timings["refinement_plan_ms"] = _elapsed_ms(started)
         to_json_file(refinement_plan.to_dict(), _artifact(root, artifacts, "document_refinement_plan"))
         plan_issues = refinement_plan.validate()
+        scope_issues: list[dict[str, Any]] = []
+        if manifest.config.scope_policy == "strict-selected":
+            from document_engine.application.capabilities import validate_refinement_scope
+
+            scope_issues = validate_refinement_scope(refinement_plan, set(manifest.config.selected_capabilities))
+            plan_issues.extend(scope_issues)
         refinement_validation = {
             "schema_version": "refinement-validation-report-v1",
             "source_sha256": refinement_plan.source_sha256,
@@ -279,6 +291,13 @@ def compile_workspace(
             "status": refinement_plan.status, "duration_ms": timings["refinement_plan_ms"],
             "artifact_path": artifacts["document_refinement_plan"],
         })
+        if scope_issues:
+            raise DocumentEngineError(
+                "A capability attempted to write outside the explicitly selected scope.",
+                code="CAPABILITY_SCOPE_VIOLATION",
+                category="refinement",
+                details={"issues": scope_issues},
+            )
         if refinement_plan.status == "blocked":
             raise DocumentEngineError(
                 "Refinement planning was blocked by structural risk or contract validation.",
@@ -325,6 +344,11 @@ def compile_workspace(
             preserve_text=manifest.config.preserve_text,
             rewrite_numbering=manifest.config.rewrite_numbering,
             direct_formatting_policy=manifest.config.direct_formatting_policy,
+            selected_capabilities=(
+                manifest.config.selected_capabilities
+                if manifest.config.scope_policy == "strict-selected"
+                else None
+            ),
         )
         if refinement_config.enabled:
             from document_engine.refinement.plan_compiler import RefinementPlanCompiler

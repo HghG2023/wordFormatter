@@ -51,6 +51,8 @@ class RefinementPlanCompiler:
             for ref in candidate.source_refs
         }
         for intent in sorted(plan.intents, key=lambda item: item.intent_id):
+            from document_engine.application.capabilities import plugin_capability
+
             node_id = intent.target_node_id if intent.target_node_id in render_tree.nodes else render_tree.root_id
             node = render_tree.nodes[node_id]
             source_refs: list[Any] = []
@@ -77,6 +79,7 @@ class RefinementPlanCompiler:
                     "confidence": intent.confidence,
                     "reason": intent.reason,
                     "target_object_id": intent.target_object_id,
+                    "capability_id": plugin_capability(intent.plugin, intent.action),
                 },
                 domain=intent.domain,
                 handler=intent.handler or intent.action,

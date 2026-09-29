@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -16,12 +17,20 @@ from .base import FinalizerResult
 
 class WordComFinalizer:
     name = "word_com"
+    DEFAULT_FIELD_ALLOWLIST = ("TOC", "PAGE", "NUMPAGES")
 
     def available(self) -> tuple[bool, str]:
         available = platform.system() == "Windows" and importlib.util.find_spec("win32com.client") is not None
         return available, "pywin32 available" if available else "Windows and pywin32 are required"
 
-    def finalize(self, docx_path: str | Path, *, timeout_seconds: int, export_pdf: bool) -> FinalizerResult:
+    def finalize(
+        self,
+        docx_path: str | Path,
+        *,
+        timeout_seconds: int,
+        export_pdf: bool,
+        field_allowlist: tuple[str, ...] | list[str] | None = None,
+    ) -> FinalizerResult:
         started = time.perf_counter()
         available, reason = self.available()
         if not available:
@@ -39,6 +48,8 @@ class WordComFinalizer:
             str(source),
             "--result",
             str(result_file),
+            "--allowed-fields",
+            ",".join(sorted({item.upper() for item in (field_allowlist or self.DEFAULT_FIELD_ALLOWLIST)})),
         ]
         if pdf_path:
             command.extend(["--pdf", str(pdf_path)])
@@ -82,9 +93,15 @@ class WordComFinalizer:
             result_file.unlink(missing_ok=True)
 
 
-def _worker(docx_path: Path, result_path: Path, pdf_path: Path | None) -> int:
+def _worker(
+    docx_path: Path,
+    result_path: Path,
+    pdf_path: Path | None,
+    allowed_fields: set[str] | None = None,
+) -> int:
     events = []
     payload = {"status": "failed", "events": events}
+    allowlist = {item.upper() for item in (allowed_fields or set(WordComFinalizer.DEFAULT_FIELD_ALLOWLIST))}
     word = None
     document = None
     try:
@@ -99,22 +116,57 @@ def _worker(docx_path: Path, result_path: Path, pdf_path: Path | None) -> int:
         document = word.Documents.Open(str(docx_path), ReadOnly=False, AddToRecentFiles=False, Visible=False)
         events.append({"event": "open", "status": "passed", "duration_ms": round((time.perf_counter() - step) * 1000, 3)})
         step = time.perf_counter()
+        field_results = []
+        field_failures = 0
         for story_type in range(1, 18):
             try:
                 story = document.StoryRanges(story_type)
-                while story is not None:
-                    story.Fields.Update()
-                    story = story.NextStoryRange
-            except Exception:
+            except Exception as exc:
+                events.append({
+                    "event": "story_scan", "status": "skipped", "story_type": story_type,
+                    "reason": "story_unavailable", "error_type": type(exc).__name__,
+                })
                 continue
-        events.append({"event": "update_story_fields", "status": "passed", "duration_ms": round((time.perf_counter() - step) * 1000, 3)})
-        step = time.perf_counter()
-        document.Fields.Update()
-        events.append({"event": "update_fields", "status": "passed", "duration_ms": round((time.perf_counter() - step) * 1000, 3)})
-        step = time.perf_counter()
-        for index in range(1, document.TablesOfContents.Count + 1):
-            document.TablesOfContents(index).Update()
-        events.append({"event": "update_toc", "status": "passed", "duration_ms": round((time.perf_counter() - step) * 1000, 3)})
+            story_index = 0
+            while story is not None:
+                story_index += 1
+                for field_index in range(1, int(story.Fields.Count) + 1):
+                    field = story.Fields(field_index)
+                    try:
+                        instruction = str(field.Code.Text or "").strip()
+                        field_type = instruction.split(None, 1)[0].upper() if instruction else "UNKNOWN"
+                        instruction_hash = hashlib.sha256(instruction.encode("utf-8")).hexdigest()
+                        if field_type not in allowlist:
+                            field_results.append({
+                                "story_type": story_type, "story_index": story_index, "field_index": field_index,
+                                "field_type": field_type, "instruction_hash": instruction_hash, "status": "skipped",
+                                "reason": "not_allowlisted",
+                            })
+                        else:
+                            field.Update()
+                            field_results.append({
+                                "story_type": story_type, "story_index": story_index, "field_index": field_index,
+                                "field_type": field_type, "instruction_hash": instruction_hash, "status": "updated",
+                            })
+                    except Exception as exc:
+                        field_failures += 1
+                        field_results.append({
+                            "story_type": story_type, "story_index": story_index, "field_index": field_index,
+                            "status": "failed", "error_type": type(exc).__name__,
+                        })
+                story = story.NextStoryRange
+        events.append({
+            "event": "update_allowlisted_fields",
+            "status": "failed" if field_failures else "passed",
+            "duration_ms": round((time.perf_counter() - step) * 1000, 3),
+            "allowlist": sorted(allowlist),
+            "updated": sum(item["status"] == "updated" for item in field_results),
+            "skipped": sum(item["status"] == "skipped" for item in field_results),
+            "failed": field_failures,
+            "fields": field_results,
+        })
+        if field_failures:
+            raise RuntimeError(f"{field_failures} allowlisted field updates failed")
         step = time.perf_counter()
         document.Repaginate()
         events.append({"event": "repaginate", "status": "passed", "duration_ms": round((time.perf_counter() - step) * 1000, 3)})
@@ -157,10 +209,12 @@ def _main(argv: list[str] | None = None) -> int:
     parser.add_argument("--worker")
     parser.add_argument("--result")
     parser.add_argument("--pdf")
+    parser.add_argument("--allowed-fields", default=",".join(WordComFinalizer.DEFAULT_FIELD_ALLOWLIST))
     args = parser.parse_args(argv)
     if not args.worker or not args.result:
         return 2
-    return _worker(Path(args.worker), Path(args.result), Path(args.pdf) if args.pdf else None)
+    allowlist = {item.strip().upper() for item in args.allowed_fields.split(",") if item.strip()}
+    return _worker(Path(args.worker), Path(args.result), Path(args.pdf) if args.pdf else None, allowlist)
 
 
 if __name__ == "__main__":

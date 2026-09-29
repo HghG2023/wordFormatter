@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{% block title %}WordFormatter{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/objects.css">
+  <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body data-csrf="{{ csrf }}">
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark">W</span><span>WordFormatter</span></a>
+    <span class="local-badge">本机 · 高保真 DOCX</span>
+  </header>
+  <main class="shell">{% block content %}{% endblock %}</main>
+</body>
+</html>

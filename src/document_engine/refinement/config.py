@@ -52,6 +52,8 @@ class RefinementConfig:
     enabled: bool = True
     mode: str = "apply"
     strict: bool = True
+    scope_policy: str = "legacy-all"
+    selected_capabilities: list[str] = field(default_factory=list)
     fail_on_unplanned_change: bool = True
     native_inventory: Dict[str, Any] = field(default_factory=lambda: {
         "scan_headers_footers": True,
@@ -222,6 +224,10 @@ class RefinementConfig:
                 raise ValueError(f"refinement.{name} must be boolean")
         if self.mode not in {"apply", "dry_run", "audit_only"}:
             raise ValueError(f"Unsupported refinement mode: {self.mode}")
+        if self.scope_policy not in {"legacy-all", "strict-selected"}:
+            raise ValueError(f"Unsupported refinement scope_policy: {self.scope_policy}")
+        if not isinstance(self.selected_capabilities, list) or len(self.selected_capabilities) != len(set(self.selected_capabilities)):
+            raise ValueError("refinement.selected_capabilities must be a unique list")
         for name in ("native_inventory", "field_update", "quality"):
             if not isinstance(getattr(self, name), dict):
                 raise ValueError(f"refinement.{name} must be an object")

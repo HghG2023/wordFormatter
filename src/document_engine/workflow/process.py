@@ -11,6 +11,7 @@ from document_engine.recognition.providers.composite_provider import CompositeDe
 from document_engine.recognition.providers.file_provider import FileDecisionProvider
 from document_engine.recognition.providers.openai_compatible_provider import OpenAICompatibleProvider, normalize_provider_type
 from document_engine.recognition.providers.rule_only import RuleOnlyDecisionProvider
+from document_engine.recognition.providers.deepseek_provider import DeepSeekHybridDecisionProvider
 from document_engine.recognition.heading_hierarchy import review_heading_hierarchy
 from document_engine.utils.errors import DocumentEngineError
 from document_engine.utils.file_utils import timestamped_run_dir
@@ -167,8 +168,10 @@ def _provider_for(
             category="provider",
         )
     provider_type = normalize_provider_type(config.provider_type)
-    if provider_type not in {"openai", "dashscope", "openai-compatible"}:
+    if provider_type not in {"openai", "dashscope", "openai-compatible", "deepseek"}:
         raise DocumentEngineError(f"Unsupported provider type: {config.provider_type}", code="AI_PROVIDER_UNAVAILABLE", category="provider")
+    if provider_type == "deepseek":
+        return DeepSeekHybridDecisionProvider.from_config(provider_config, event_sink=event_sink)
     primary = OpenAICompatibleProvider.from_config(provider_type, provider_config, event_sink=event_sink)
     if config.recognition_mode == "hybrid-permissive":
         return CompositeDecisionProvider(primary, fallback=RuleOnlyDecisionProvider(), permissive_fallback=True)

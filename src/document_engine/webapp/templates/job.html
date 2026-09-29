@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}{{ job.job_id }} · WordFormatter{% endblock %}
+{% block content %}
+<section class="job-head">
+  <div><p class="eyebrow">JOB {{ job.job_id[-8:]|upper }}</p><h1>{{ job.spec.input_path.split('\\')[-1] }}</h1></div>
+  <div class="status-pair"><span class="status status-{{ job.pipeline_status }}">{{ job.pipeline_status }}</span><span class="status status-{{ job.release_status }}">{{ job.release_status }}</span></div>
+</section>
+
+<section class="timeline card">
+  {% set stages = ['created','planned','reviewing','executed','verified','released'] %}
+  {% for stage in stages %}<div class="step {% if job.stage == stage %}active{% endif %}"><span>{{ loop.index }}</span><small>{{ stage }}</small></div>{% endfor %}
+</section>
+
+<div class="work-grid">
+  <section class="card">
+    <div class="section-heading"><span>02</span><div><h2>任务控制</h2><p>耗时操作在独立工作进程中执行。</p></div></div>
+    <div class="actions">
+      {% if job.stage == 'created' %}<button class="primary api-action" data-endpoint="/api/v1/jobs/{{ job.job_id }}/plan">生成计划</button>{% endif %}
+      {% if job.stage in ['planned','reviewing'] and job.review_counts.pending == 0 %}<button class="primary api-action" data-endpoint="/api/v1/jobs/{{ job.job_id }}/run">执行排版</button>{% endif %}
+      {% if job.stage == 'executed' %}<button class="primary api-action" data-endpoint="/api/v1/jobs/{{ job.job_id }}/verify">验证结果</button>{% endif %}
+      {% if job.stage not in ['released','cancelled','failed'] %}<button class="secondary api-action" data-endpoint="/api/v1/jobs/{{ job.job_id }}/cancel">取消任务</button>{% endif %}
+    </div>
+    <dl class="facts">
+      <div><dt>能力</dt><dd>{{ job.spec.capabilities|join(' · ') }}</dd></div>
+      <div><dt>分类</dt><dd>{{ job.spec.recognition_policy }}</dd></div>
+      <div><dt>计划哈希</dt><dd class="mono">{{ job.plan_hash or '尚未生成' }}</dd></div>
+    </dl>
+  </section>
+
+  <section class="card event-panel">
+    <div class="section-heading"><span>LIVE</span><div><h2>执行进度</h2><p>SSE 断开不会取消任务。</p></div></div>
+    <ol id="event-log" data-events="/api/v1/jobs/{{ job.job_id }}/events?after={{ event_sequence }}" data-stage="{{ job.stage }}"><li class="muted">等待新事件…</li></ol>
+  </section>
+</div>
+
+{% if reviews %}
+<section class="card reviews">
+  <div class="section-heading"><span>03</span><div><h2>人工复核</h2><p>低置信、规则冲突、关系歧义与验证风险只在这里出现。</p></div></div>
+  {% for item in reviews %}
+  <article class="review-item severity-{{ item.severity }}" data-review-id="{{ item.review_id }}">
+    <div class="review-meta"><span>{{ item.stage }}</span><span>{{ item.object_type }}</span><span>{{ item.severity }}</span><span>{{ item.status }}</span></div>
+    <h3>{{ item.source_ids|join(', ') }}</h3>
+    <p>{{ item.evidence.reason or item.evidence.engine_review.message or '需要人工判断' }}</p>
+    <details><summary>证据与建议</summary><pre>{{ item.evidence|tojson(indent=2) }}</pre></details>
+    {% if item.status == 'pending' %}
+    <div class="review-controls">
+      <input class="reviewer" placeholder="复核人姓名" required>
+      <button class="review-action" data-action="accept_proposal" data-revision="{{ item.plan_revision }}">接受建议</button>
+      <button class="review-action secondary" data-action="skip_target" data-revision="{{ item.plan_revision }}">跳过对象</button>
+      <button class="review-action danger" data-action="block_job" data-revision="{{ item.plan_revision }}">阻断任务</button>
+    </div>
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>
+{% endif %}
+
+<section class="card delivery">
+  <div class="section-heading"><span>04</span><div><h2>验证与正式交付</h2><p>工作区文件不等于正式交付物。</p></div></div>
+  {% if job.artifacts.workspace_docx %}
+  <p>当前 DOCX：<span class="mono hash-value">{{ job.artifacts.workspace_docx.sha256 }}</span></p>
+  <a class="secondary button" href="/api/v1/jobs/{{ job.job_id }}/artifacts/workspace-docx">下载工作区 DOCX</a>
+  {% endif %}
+  {% if job.release_status == 'pending_approval' %}
+  <div class="approval-box">
+    <input id="approval-reviewer" placeholder="最终复核人姓名">
+    <button id="release-button" class="primary" data-endpoint="/api/v1/jobs/{{ job.job_id }}/release-approval" data-hash="{{ job.artifacts.workspace_docx.sha256 }}">确认哈希并正式发布</button>
+  </div>
+  {% endif %}
+  {% if job.release_status == 'released' %}
+  <div class="downloads"><a class="primary button" href="/api/v1/jobs/{{ job.job_id }}/artifacts/docx">下载正式 DOCX</a><a class="secondary button" href="/api/v1/jobs/{{ job.job_id }}/artifacts/audit">下载审计 ZIP</a></div>
+  {% endif %}
+  <button class="disabled" disabled>PDF：接口已保留，当前版本未实现</button>
+</section>
+{% endblock %}

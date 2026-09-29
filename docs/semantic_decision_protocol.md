@@ -22,11 +22,11 @@ Response 必须回传同一 `request_hash`，为每个 `must_decide` block 提�
 ## Provider
 
 - `RuleOnlyDecisionProvider`：确定性离线基线。
-- `FileDecisionProvider`：回放人工、Agent 或离线模型写出的 UTF-8 JSON。
+- `FileDecisionProvider`：回放人工或离线模型写出的 UTF-8 JSON。
 - `CallbackDecisionProvider`：把进程内 callable 翻译到中立协议。
 - `OpenAICompatibleProvider`：统一适配 OpenAI Responses 或兼容 Chat Completions；`openai` 使用严格 JSON Schema，`dashscope` 默认使用 JSON Object 并继续接受本地完整契约校验。
 - `OpenAIProvider`：保留的向后兼容入口，委托给通用 Provider。
-- `AgentSkillDecisionProvider`：未来 Agent Skill 的版本化调用信封；当前不进入 CLI 且默认禁用，启用后仍必须返回同一中立 Response。
+- `DeepSeekHybridDecisionProvider`：一等 DeepSeek 适配器；Rules 固定硬事实，Flash 常规分类，Pro 只处理升级对象，不确定项产生显式人工复核。
 - `CompositeDecisionProvider`：混合模式组合主 Provider 与显式 permissive fallback。
 
 Provider 响应默认有 10 MiB 上限。OpenAI Responses 适配器默认 `store=False`；兼容 Chat 路径只发送标准 JSON Object 参数。`thinking_mode` 为 `enabled` 或 `disabled` 时，Chat Completions 通过 `extra_body.thinking.type` 传递；Responses 没有明确兼容映射，因此非默认值会返回配置错误。JSON 或契约校验失败会在配置的重试次数内重新请求并补充格式纠正提示；最终仍失败时返回 `AI_PROVIDER_RESPONSE_INVALID`。`hybrid-permissive` 可显式回退 RuleOnly 并记录审计警告，`hybrid-strict` 不回退。密钥仅从环境读取，CLI 的 provider config 允许 `api_key_env` 名称但拒绝任何实际 secret/token/password 值。远程 `base_url` 必须使用 HTTPS，HTTP 仅允许回环地址。批次事件只记录序号、块数、请求/响应字节数、重试、耗时、Provider、模型、API 风格和 thinking 枚举，不记录 prompt、响应正文或认证值。
@@ -37,6 +37,8 @@ Provider 输出不得直接进入 Tree Builder。首次识别后，系统先对�
 
 ## DeepSeek JSON Output
 
-DeepSeek 的 Chat Completions 兼容接口使用 `response_format={"type":"json_object"}`。严格测试需要关闭思考时还应配置 `thinking_mode: disabled`，请求等价携带 `extra_body={"thinking":{"type":"disabled"}}`。JSON Object 模式保证返回合法 JSON，但不自动强制业务字段齐全；Provider 提示仍会同时包含 JSON 指令、完整字段定义和目标 JSON 示例。
+正式 DeepSeek 路径使用 Responses API、JSON Schema 和非思考模型：常规 `deepseek-flash`，升级 `deepseek-v4-pro`，默认端点 `https://api.deepseek.com`。不硬编码已淘汰的 `deepseek-chat`/`deepseek-reasoner`。凭据只读 `DEEPSEEK_API_KEY`（或操作系统秘密存储），不允许网页输入、SQLite 持久化或日志输出。
+
+Flash 置信度低于 0.95、与强规则冲突、候选差小于 0.15、题注目标不唯一或首次 Schema/覆盖/hash 失败时升级 Pro。Pro 置信度低于 0.97、仍与硬规则冲突或关系差小于 0.20 时进入人工预审。金标校准前，只有 Rules 与 Flash 一致的结果可以免预审；DeepSeek 不可用时非硬事实全部转人工，禁止静默假装成功。
 
 每个批次在接受前执行完整中立契约校验，包括必填字段、来源 ID 覆盖、重复或未知 ID、允许角色、标题层级、置信度和理由码。契约失败时，下一次重试会收到具体缺失字段或来源 ID，而不是笼统的格式提示。最终仍失败时保持 `AI_PROVIDER_RESPONSE_INVALID`，不把不完整决策传入 Resolver。

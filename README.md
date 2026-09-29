@@ -19,6 +19,16 @@ python -m pip install -e ".[dev]"
 python -m pytest -q
 ```
 
+本机 Web 与 DeepSeek：
+
+```powershell
+python -m pip install -e ".[web]"
+$env:DEEPSEEK_API_KEY = "..."
+wordformatter web --host 127.0.0.1 --port 8765 --open-browser
+```
+
+Web 未安装认证模块时拒绝非 loopback 监听。选择 `DeepSeek + Rules` 必须在任务页面明确确认云调用；敏感文档可使用 `Rules + 人工`，全程不调用模型。
+
 如不安装包，也可以在仓库根目录设置 `$env:PYTHONPATH='src'` 后使用 `python -m document_engine.cli.main`。安装后推荐直接使用 `wordformatter`。
 
 ## 快速开始
@@ -80,6 +90,8 @@ wordformatter compile `
 - `build-template`：扫描 DOCX 模板并建立可复用样式锚点。
 - `validate-template`：校验模板核心样式，并逐角色核对扩展样式是否由模板或已启用的 refinement fallback 覆盖。
 - `inspect-docx`：只读检查 DOCX 包和原生对象清单。
+- `capability list|describe`：列出可独立启用的排版能力及配置 Schema。
+- `web`：启动本机 FastAPI/Jinja2/HTMX 工作台。
 
 完整参数以 `wordformatter <command> --help` 和 [CLI 使用说明](docs/usage.md) 为准。
 
@@ -96,9 +108,9 @@ wordformatter validate-template `
 
 ## Provider 与凭据
 
-规则模式不需要网络或密钥。AI 模式支持 `openai`、`dashscope` 和 `openai-compatible`；配置文件只允许非敏感参数，密钥必须通过对应环境变量传入。选择 AI Provider 且未显式指定识别模式时，CLI 使用 `hybrid-permissive`；需要失败即阻断时显式使用 `--recognition-mode hybrid-strict --strict`。
+规则模式不需要网络或密钥。AI 模式支持一等 `deepseek`，并兼容 `openai`、`dashscope` 和 `openai-compatible`；配置文件只允许非敏感参数，密钥必须通过对应环境变量传入。DeepSeek 只读取 `DEEPSEEK_API_KEY`，默认端点为 `https://api.deepseek.com`。
 
-Provider 配置支持 `thinking_mode: provider_default | enabled | disabled`。DeepSeek 应使用 `api_style: chat-completions`；需要确定性关闭思考时显式设置 `thinking_mode: disabled`。非默认 thinking 模式不会在 `responses` API 上被静默忽略，而是直接返回配置错误。运行日志只记录批次、字节数、重试、耗时和 thinking 枚举值，不记录 API Key、Authorization、完整 prompt 或响应正文。
+Web 正式路径固定使用 Responses API JSON Schema：`deepseek-flash` 处理常规分类，低置信、规则冲突和关系歧义升级 `deepseek-v4-pro`，仍不确定则进入人工预审。模型只输出语义决策，不生成 OOXML、不改写正文、不决定发布。日志不记录 API Key、Authorization、完整 prompt 或原始响应正文。
 
 ## 状态与退出码
 
@@ -107,10 +119,11 @@ Provider 配置支持 `thinking_mode: provider_default | enabled | disabled`。D
 - `blocked`：退出码 `4`，阻断性校验未通过。
 - `failed`：退出码 `1`。
 
-对 `validate-template`，`0` 表示核心和扩展角色均已证明覆盖，`3` 表示核心完整但未提供 refinement、扩展覆盖仍需复核，`4` 表示核心缺失或所提供的映射/fallback 无效；其 `valid` 只有在退出 `0` 时为 `true`。其他工作流不要只凭 `styled.docx` 是否存在判断成功；自动化调用应读取 `run_result.json`、`quality_report.json`、`pre_finalize_integrity_report.json`、`post_finalize_integrity_report.json` 和 `workflow_events.jsonl`。请求 PDF 而实际未生成时属于确定性质量阻断。
+对 `validate-template`，`0` 表示核心和扩展角色均已证明覆盖，`3` 表示核心完整但未提供 refinement、扩展覆盖仍需复核，`4` 表示核心缺失或所提供的映射/fallback 无效；其 `valid` 只有在退出 `0` 时为 `true`。本机 Web 同时报告 `pipeline_status` 与 `release_status`。即使工作区 DOCX 已生成，也必须验证通过、处理必要复核并由最终复核人确认当前 DOCX hash，才会生成 `<原文件名>.formatted.docx` 与 `<原文件名>.audit.zip`。PDF 当前明确返回 `501 PDF_NOT_IMPLEMENTED`，不生成空文件，也不阻止 DOCX 发布。
 
 ## 文档
 
+- [本机 Web 手动操作手册](docs/manual-web-workbench.zh-CN.md)
 - [系统架构](docs/architecture.md)
 - [CLI 与工作流](docs/usage.md)
 - [模板 Profile](docs/template_profile_spec.md)
@@ -119,5 +132,8 @@ Provider 配置支持 `thinking_mode: provider_default | enabled | disabled`。D
 - [微排版配置](docs/configuration/micro_typography_profiles.md)
 - [测试与验收](docs/testing_and_acceptance.md)
 - [文本安全规则](docs/safety/text_fidelity_and_cleanup.md)
+- [全面审计基线](docs/audit/2026-08-28-comprehensive-audit.md)
+- [目标架构 v1](docs/architecture/target-architecture-v1.md)
+- [迁移路线 v1](docs/architecture/migration-roadmap-v1.md)
 
-历史审计、实施计划、性能快照和示例运行结果不属于产品事实来源，已退出版本控制。仓库中的说明应以当前代码、CLI `--help`、配置校验器和自动测试为准。
+审计报告保留历史基线，实施状态以当前代码、CLI `--help`、配置校验器和自动测试为准。

@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}新建任务 · WordFormatter{% endblock %}
+{% block content %}
+<section class="hero">
+  <p class="eyebrow">LOCAL DOCUMENT WORKBENCH</p>
+  <h1>让格式变规范，<br>让内容保持原样。</h1>
+  <p class="lede">规则锁定文档事实，DeepSeek 负责语义分类，风险项由你确认。只有验证通过并完成最终批准，文件才会进入正式交付区。</p>
+</section>
+
+<section class="card create-card">
+  <div class="section-heading"><span>01</span><div><h2>新建排版任务</h2><p>文件仅保存在本机任务空间。</p></div></div>
+  <form action="/api/v1/jobs" method="post" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label class="dropzone">
+      <span class="drop-title">选择 DOCX 文档</span>
+      <span class="drop-note">最大 100 MiB，将进行 ZIP 安全检查</span>
+      <input required type="file" name="document" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+    </label>
+    <label class="dropzone template-zone">
+      <span class="drop-title">选择模板 DOCX（可选）</span>
+      <span class="drop-note">不选择时使用引擎默认模板配置；Web 首版只接收单个 DOCX 模板</span>
+      <input type="file" name="template" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+    </label>
+
+    <div class="form-grid">
+      <fieldset>
+        <legend>分类方式</legend>
+        <label class="choice"><input type="radio" name="recognition_policy" value="deepseek-rules" checked><span><strong>DeepSeek + Rules</strong><small>常规使用 Flash，风险样本升级 Pro</small></span></label>
+        <label class="choice"><input type="radio" name="recognition_policy" value="rules-manual"><span><strong>Rules + 人工</strong><small>离线模式，不调用云模型</small></span></label>
+      </fieldset>
+      <fieldset>
+        <legend>能力组合</legend>
+        <label class="choice"><input type="radio" name="mode" value="enterprise" checked><span><strong>一键企业报告</strong><small>标题、正文、表格、图片与题注</small></span></label>
+        <label class="choice"><input type="radio" name="mode" value="headings"><span><strong>仅标题</strong><small>其他内容只读分析，不产生写操作</small></span></label>
+        <label class="choice"><input type="radio" name="mode" value="tables"><span><strong>仅表格</strong><small>保留单元格文本、合并与公式</small></span></label>
+        <label class="choice"><input type="radio" name="mode" value="custom"><span><strong>自定义能力</strong><small>填写逗号分隔的 Capability ID</small></span></label>
+        <label>Capability ID<input type="text" name="capabilities" placeholder="heading_style,table_style"></label>
+      </fieldset>
+    </div>
+
+    <details class="advanced" open>
+      <summary>表格、图片与题注调节</summary>
+      <p class="muted">配置写入 JobSpec 并经过 Capability Schema 校验，不直接修改 DOCX。</p>
+      <div class="object-panels">
+        <fieldset class="object-panel"><legend>表格</legend>
+          <label>宽度策略<select name="table_width_policy"><option value="preserve">保持</option><option value="measure">重新测量</option></select></label>
+          <label>跨页断行<select name="table_row_break_policy"><option value="auto">自动</option><option value="preserve">保持</option><option value="avoid">避免</option><option value="allow">允许</option></select></label>
+          <label class="inline-check"><input type="checkbox" name="table_repeat_header" value="true" checked>重复表头</label>
+        </fieldset>
+        <fieldset class="object-panel"><legend>图片</legend>
+          <label>对齐<select name="image_alignment"><option value="preserve">保持</option><option value="center">居中</option><option value="left">左</option><option value="right">右</option></select></label>
+          <label>最大宽度（英寸）<input type="number" name="image_max_width_inches" value="6" min="0.1" step="0.1"></label>
+          <label>最低有效 DPI<input type="number" name="image_min_effective_dpi" value="150" min="1"></label>
+          <label class="inline-check"><input type="checkbox" name="image_resize_enabled" value="true">允许调整尺寸</label>
+        </fieldset>
+        <fieldset class="object-panel"><legend>题注</legend>
+          <label>图题位置<select name="caption_figure_position"><option value="below">图下</option><option value="above">图上</option></select></label>
+          <label>表题位置<select name="caption_table_position"><option value="above">表上</option><option value="below">表下</option></select></label>
+          <label>绑定阈值<input type="number" name="caption_binding_threshold" value="0.72" min="0" max="1" step="0.01"></label>
+          <label class="inline-check"><input type="checkbox" name="caption_auto_numbering" value="true">启用自动编号（独立高风险能力）</label>
+        </fieldset>
+      </div>
+      <details class="raw-config"><summary>高级：按 source ID 覆盖</summary><textarea name="capability_config" rows="5">{"table_style":{"object_overrides":{}},"image_layout":{"object_overrides":{}},"caption_style":{"object_overrides":{}}}</textarea></details>
+    </details>
+
+    <label class="consent"><input type="checkbox" name="cloud_consent" value="true"><span>我确认：当选择 DeepSeek + Rules 时，文档文本特征会发送给 DeepSeek API 进行分类。图片像素不会上传。</span></label>
+    <button class="primary" type="submit">创建本机任务 <span>→</span></button>
+  </form>
+</section>
+
+<section class="principles">
+  <article><span>FACTS</span><h3>事实不可覆盖</h3><p>表格、图片容器和受保护对象由 OOXML 与规则锁定。</p></article>
+  <article><span>REVIEW</span><h3>两次人工把关</h3><p>风险预审处理歧义，最终批准绑定输出文件哈希。</p></article>
+  <article><span>AUDIT</span><h3>交付可追溯</h3><p>正式 DOCX 同时生成不含密钥与原文的审计 ZIP。</p></article>
+</section>
+{% endblock %}

@@ -9,11 +9,16 @@ from document_engine.raw.extractor import extract_raw_document
 from document_engine.recognition.decision_orchestrator import build_decision_request
 from document_engine.recognition.feature_builder import build_feature_report
 from document_engine.recognition.prompt_builder import build_provider_prompt
-from document_engine.recognition.providers.callback_provider import CallbackDecisionProvider
-from document_engine.recognition.providers.composite_provider import CompositeDecisionProvider
+from document_engine.recognition.providers.callback_provider import (
+    CallbackDecisionProvider,
+)
+from document_engine.recognition.providers.composite_provider import (
+    CompositeDecisionProvider,
+)
 from document_engine.recognition.providers.file_provider import FileDecisionProvider
-from document_engine.recognition.providers.agent_skill_provider import AgentSkillDecisionProvider
-from document_engine.recognition.providers.openai_compatible_provider import OpenAICompatibleProvider
+from document_engine.recognition.providers.openai_compatible_provider import (
+    OpenAICompatibleProvider,
+)
 from document_engine.recognition.providers.openai_provider import OpenAIProvider
 from document_engine.recognition.providers.rule_only import RuleOnlyDecisionProvider
 from document_engine.recognition.rule_evidence import generate_rule_evidence
@@ -30,18 +35,26 @@ def decision_request() -> StructureDecisionRequest:
     return build_decision_request(raw, features, generate_rule_evidence(features))
 
 
-def test_file_and_callback_providers_share_neutral_contract(tmp_path: Path, decision_request: StructureDecisionRequest) -> None:
+def test_file_and_callback_providers_share_neutral_contract(
+    tmp_path: Path, decision_request: StructureDecisionRequest
+) -> None:
     expected = RuleOnlyDecisionProvider().decide(decision_request)
     response_path = tmp_path / "decision_response.json"
-    response_path.write_text(json.dumps(expected.to_dict(), ensure_ascii=False), encoding="utf-8")
+    response_path.write_text(
+        json.dumps(expected.to_dict(), ensure_ascii=False), encoding="utf-8"
+    )
 
     replayed = FileDecisionProvider(response_path).decide(decision_request)
-    callback = CallbackDecisionProvider(lambda _request: expected.to_dict()).decide(decision_request)
+    callback = CallbackDecisionProvider(lambda _request: expected.to_dict()).decide(
+        decision_request
+    )
 
     assert replayed.to_dict() == callback.to_dict() == expected.to_dict()
 
 
-def test_response_hash_mismatch_is_rejected(decision_request: StructureDecisionRequest) -> None:
+def test_response_hash_mismatch_is_rejected(
+    decision_request: StructureDecisionRequest,
+) -> None:
     response = RuleOnlyDecisionProvider().decide(decision_request)
     response.request_hash = "sha256:wrong"
 
@@ -51,33 +64,47 @@ def test_response_hash_mismatch_is_rejected(decision_request: StructureDecisionR
     assert caught.value.code == "DECISION_REQUEST_HASH_MISMATCH"
 
 
-def test_openai_adapter_translates_responses_api_json(decision_request: StructureDecisionRequest) -> None:
+def test_openai_adapter_translates_responses_api_json(
+    decision_request: StructureDecisionRequest,
+) -> None:
     expected = RuleOnlyDecisionProvider().decide(decision_request)
     calls = []
 
     class Responses:
         def create(self, **kwargs):
             calls.append(kwargs)
-            payload = {"decisions": [item.to_dict() for item in expected.decisions], "warnings": []}
+            payload = {
+                "decisions": [item.to_dict() for item in expected.decisions],
+                "warnings": [],
+            }
             return SimpleNamespace(output_text=json.dumps(payload, ensure_ascii=False))
 
     client = SimpleNamespace(responses=Responses())
-    actual = OpenAIProvider(model="test-model", client=client, batch_size=1000).decide(decision_request)
+    actual = OpenAIProvider(model="test-model", client=client, batch_size=1000).decide(
+        decision_request
+    )
 
-    assert [item.to_dict() for item in actual.decisions] == [item.to_dict() for item in expected.decisions]
+    assert [item.to_dict() for item in actual.decisions] == [
+        item.to_dict() for item in expected.decisions
+    ]
     assert calls[0]["model"] == "test-model"
     assert calls[0]["text"]["format"]["type"] == "json_schema"
     assert calls[0]["store"] is False
 
 
-def test_dashscope_alias_uses_compatible_chat_json_mode(decision_request: StructureDecisionRequest) -> None:
+def test_dashscope_alias_uses_compatible_chat_json_mode(
+    decision_request: StructureDecisionRequest,
+) -> None:
     expected = RuleOnlyDecisionProvider().decide(decision_request)
     calls = []
 
     class Completions:
         def create(self, **kwargs):
             calls.append(kwargs)
-            payload = {"decisions": [item.to_dict() for item in expected.decisions], "warnings": []}
+            payload = {
+                "decisions": [item.to_dict() for item in expected.decisions],
+                "warnings": [],
+            }
             message = SimpleNamespace(content=json.dumps(payload, ensure_ascii=False))
             return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
@@ -99,7 +126,9 @@ def test_dashscope_alias_uses_compatible_chat_json_mode(decision_request: Struct
     assert "store" not in calls[0]
 
 
-def test_chat_provider_disables_thinking_and_emits_safe_batch_events(decision_request: StructureDecisionRequest) -> None:
+def test_chat_provider_disables_thinking_and_emits_safe_batch_events(
+    decision_request: StructureDecisionRequest,
+) -> None:
     expected = RuleOnlyDecisionProvider().decide(decision_request)
     calls = []
     events = []
@@ -107,8 +136,19 @@ def test_chat_provider_disables_thinking_and_emits_safe_batch_events(decision_re
     class Completions:
         def create(self, **kwargs):
             calls.append(kwargs)
-            payload = {"decisions": [item.to_dict() for item in expected.decisions], "warnings": []}
-            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload, ensure_ascii=False)))])
+            payload = {
+                "decisions": [item.to_dict() for item in expected.decisions],
+                "warnings": [],
+            }
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(payload, ensure_ascii=False)
+                        )
+                    )
+                ]
+            )
 
     provider = OpenAICompatibleProvider.from_config(
         "openai-compatible",
@@ -133,18 +173,29 @@ def test_chat_provider_disables_thinking_and_emits_safe_batch_events(decision_re
     assert "api_key" not in encoded.casefold()
 
 
-def test_provider_prompt_spells_out_complete_json_contract(decision_request: StructureDecisionRequest) -> None:
+def test_provider_prompt_spells_out_complete_json_contract(
+    decision_request: StructureDecisionRequest,
+) -> None:
     prompt = build_provider_prompt(decision_request, decision_request.blocks[:2])
 
     assert "Return one valid JSON object only" in prompt
     assert "all six fields" in prompt
-    for field in ["source_id", "role", "level", "confidence", "reason_codes", "alternatives"]:
+    for field in [
+        "source_id",
+        "role",
+        "level",
+        "confidence",
+        "reason_codes",
+        "alternatives",
+    ]:
         assert field in prompt
     assert "For every non-heading role, level must be null" in prompt
     assert "do not copy its source IDs" in prompt
 
 
-def test_openai_compatible_retries_invalid_contract_then_succeeds(decision_request: StructureDecisionRequest) -> None:
+def test_openai_compatible_retries_invalid_contract_then_succeeds(
+    decision_request: StructureDecisionRequest,
+) -> None:
     expected = RuleOnlyDecisionProvider().decide(decision_request)
     calls = []
 
@@ -152,10 +203,29 @@ def test_openai_compatible_retries_invalid_contract_then_succeeds(decision_reque
         def create(self, **kwargs):
             calls.append(kwargs)
             if len(calls) == 1:
-                payload = {"decisions": [{"source_id": expected.decisions[0].source_id, "role": expected.decisions[0].role}], "warnings": []}
+                payload = {
+                    "decisions": [
+                        {
+                            "source_id": expected.decisions[0].source_id,
+                            "role": expected.decisions[0].role,
+                        }
+                    ],
+                    "warnings": [],
+                }
             else:
-                payload = {"decisions": [item.to_dict() for item in expected.decisions], "warnings": []}
-            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload, ensure_ascii=False)))])
+                payload = {
+                    "decisions": [item.to_dict() for item in expected.decisions],
+                    "warnings": [],
+                }
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(payload, ensure_ascii=False)
+                        )
+                    )
+                ]
+            )
 
     provider = OpenAICompatibleProvider.from_config(
         "dashscope",
@@ -176,7 +246,9 @@ def test_openai_compatible_retries_invalid_contract_then_succeeds(decision_reque
     assert "reason_codes" in retry_prompt
 
 
-def test_openai_compatible_retries_incomplete_batch_coverage(decision_request: StructureDecisionRequest) -> None:
+def test_openai_compatible_retries_incomplete_batch_coverage(
+    decision_request: StructureDecisionRequest,
+) -> None:
     expected = RuleOnlyDecisionProvider().decide(decision_request)
     calls = []
 
@@ -187,7 +259,15 @@ def test_openai_compatible_retries_incomplete_batch_coverage(decision_request: S
             if len(calls) == 1:
                 decisions = decisions[:-1]
             payload = {"decisions": decisions, "warnings": []}
-            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload, ensure_ascii=False)))])
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(payload, ensure_ascii=False)
+                        )
+                    )
+                ]
+            )
 
     provider = OpenAICompatibleProvider.from_config(
         "dashscope",
@@ -203,14 +283,17 @@ def test_openai_compatible_retries_incomplete_batch_coverage(decision_request: S
     assert "missing_source_ids" in calls[1]["messages"][1]["content"]
 
 
-def test_openai_compatible_retry_identifies_block_role_constraint(decision_request: StructureDecisionRequest) -> None:
+def test_openai_compatible_retry_identifies_block_role_constraint(
+    decision_request: StructureDecisionRequest,
+) -> None:
     expected = RuleOnlyDecisionProvider().decide(decision_request)
     blocks = {str(item["source_id"]): item for item in decision_request.blocks}
     target_index = next(
         index
         for index, decision in enumerate(expected.decisions)
         if any(
-            not role.startswith("heading.level_") and role not in set(blocks[decision.source_id].get("allowed_roles", []))
+            not role.startswith("heading.level_")
+            and role not in set(blocks[decision.source_id].get("allowed_roles", []))
             for role in decision_request.allowed_roles
         )
     )
@@ -218,7 +301,8 @@ def test_openai_compatible_retry_identifies_block_role_constraint(decision_reque
     disallowed_role = next(
         role
         for role in decision_request.allowed_roles
-        if not role.startswith("heading.level_") and role not in set(blocks[target.source_id]["allowed_roles"])
+        if not role.startswith("heading.level_")
+        and role not in set(blocks[target.source_id]["allowed_roles"])
     )
     calls = []
 
@@ -230,7 +314,15 @@ def test_openai_compatible_retry_identifies_block_role_constraint(decision_reque
                 decisions[target_index]["role"] = disallowed_role
                 decisions[target_index]["level"] = None
             payload = {"decisions": decisions, "warnings": []}
-            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload, ensure_ascii=False)))])
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(payload, ensure_ascii=False)
+                        )
+                    )
+                ]
+            )
 
     provider = OpenAICompatibleProvider.from_config(
         "dashscope",
@@ -241,20 +333,25 @@ def test_openai_compatible_retry_identifies_block_role_constraint(decision_reque
 
     provider.decide(decision_request)
 
-    correction = calls[1]["messages"][1]["content"].split("CORRECTION FOR THIS RETRY:", 1)[1]
+    correction = calls[1]["messages"][1]["content"].split(
+        "CORRECTION FOR THIS RETRY:", 1
+    )[1]
     assert target.source_id in correction
     assert "allowed_roles" in correction
     assert blocks[target.source_id]["allowed_roles"][0] in correction
 
 
-def test_openai_compatible_failure_preserves_safe_contract_details(decision_request: StructureDecisionRequest) -> None:
+def test_openai_compatible_failure_preserves_safe_contract_details(
+    decision_request: StructureDecisionRequest,
+) -> None:
     expected = RuleOnlyDecisionProvider().decide(decision_request)
     blocks = {str(item["source_id"]): item for item in decision_request.blocks}
     target_index = next(
         index
         for index, decision in enumerate(expected.decisions)
         if any(
-            not role.startswith("heading.level_") and role not in set(blocks[decision.source_id].get("allowed_roles", []))
+            not role.startswith("heading.level_")
+            and role not in set(blocks[decision.source_id].get("allowed_roles", []))
             for role in decision_request.allowed_roles
         )
     )
@@ -262,7 +359,8 @@ def test_openai_compatible_failure_preserves_safe_contract_details(decision_requ
     disallowed_role = next(
         role
         for role in decision_request.allowed_roles
-        if not role.startswith("heading.level_") and role not in set(blocks[target.source_id]["allowed_roles"])
+        if not role.startswith("heading.level_")
+        and role not in set(blocks[target.source_id]["allowed_roles"])
     )
     events = []
 
@@ -272,7 +370,15 @@ def test_openai_compatible_failure_preserves_safe_contract_details(decision_requ
             decisions[target_index]["role"] = disallowed_role
             decisions[target_index]["level"] = None
             payload = {"decisions": decisions, "warnings": []}
-            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload, ensure_ascii=False)))])
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(payload, ensure_ascii=False)
+                        )
+                    )
+                ]
+            )
 
     provider = OpenAICompatibleProvider.from_config(
         "dashscope",
@@ -293,7 +399,9 @@ def test_openai_compatible_failure_preserves_safe_contract_details(decision_requ
     assert events[-1]["error_code"] == "DECISION_SCHEMA_INVALID"
 
 
-def test_openai_compatible_rejects_empty_reasons_and_all_zero_confidence(decision_request: StructureDecisionRequest) -> None:
+def test_openai_compatible_rejects_empty_reasons_and_all_zero_confidence(
+    decision_request: StructureDecisionRequest,
+) -> None:
     expected = RuleOnlyDecisionProvider().decide(decision_request)
 
     class Completions:
@@ -303,7 +411,15 @@ def test_openai_compatible_rejects_empty_reasons_and_all_zero_confidence(decisio
                 item["confidence"] = 0.0
                 item["reason_codes"] = []
             payload = {"decisions": decisions, "warnings": []}
-            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload, ensure_ascii=False)))])
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(payload, ensure_ascii=False)
+                        )
+                    )
+                ]
+            )
 
     provider = OpenAICompatibleProvider.from_config(
         "dashscope",
@@ -318,7 +434,9 @@ def test_openai_compatible_rejects_empty_reasons_and_all_zero_confidence(decisio
     assert caught.value.code == "AI_PROVIDER_RESPONSE_INVALID"
 
 
-def test_composite_provider_reuses_request_hash_cache(decision_request: StructureDecisionRequest) -> None:
+def test_composite_provider_reuses_request_hash_cache(
+    decision_request: StructureDecisionRequest,
+) -> None:
     cache = {}
     calls = []
 
@@ -342,7 +460,9 @@ def test_composite_provider_reuses_request_hash_cache(decision_request: Structur
     assert provider.audit_log[-1]["code"] == "decision_cache_hit"
 
 
-def test_permissive_composite_fallback_is_explicitly_audited(decision_request: StructureDecisionRequest) -> None:
+def test_permissive_composite_fallback_is_explicitly_audited(
+    decision_request: StructureDecisionRequest,
+) -> None:
     class FailingPrimary:
         provider_type = "unavailable-ai"
 
@@ -361,27 +481,4 @@ def test_permissive_composite_fallback_is_explicitly_audited(decision_request: S
     assert provider.audit_log[-1]["code"] == "decision_fallback_used"
 
 
-def test_agent_skill_bridge_is_disabled_by_default(decision_request: StructureDecisionRequest) -> None:
-    provider = AgentSkillDecisionProvider(lambda _payload: {}, skill_name="wordformatter-decide")
-
-    with pytest.raises(DocumentEngineError) as caught:
-        provider.decide(decision_request)
-
-    assert caught.value.code == "AGENT_SKILL_DISABLED"
-
-
-def test_agent_skill_bridge_uses_versioned_neutral_envelope(decision_request: StructureDecisionRequest) -> None:
-    expected = RuleOnlyDecisionProvider().decide(decision_request)
-    calls = []
-
-    def invoke(payload):
-        calls.append(payload)
-        return {"decision_response": expected.to_dict()}
-
-    provider = AgentSkillDecisionProvider(invoke, skill_name="wordformatter-decide", enabled=True)
-    actual = provider.decide(decision_request)
-
-    assert actual.to_dict() == expected.to_dict()
-    assert calls[0]["interface_version"] == "wordformatter-agent-skill-v1"
-    assert calls[0]["operation"] == "decide_document_structure"
-    assert calls[0]["decision_request"]["request_hash"] == decision_request.request_hash
+# End of provider contract tests.

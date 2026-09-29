@@ -1,0 +1,35 @@
+.object-panels {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin-top: 18px;
+}
+.object-panel {
+  border: 1px solid var(--line);
+  padding: 16px;
+  border-radius: 8px;
+  background: #faf8f2;
+}
+.object-panel label {
+  display: grid;
+  gap: 5px;
+  margin: 10px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.object-panel select,
+.object-panel input[type="number"] {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--line);
+  background: white;
+}
+.object-panel .inline-check {
+  display: flex;
+  align-items: center;
+  color: var(--ink);
+}
+.raw-config { margin-top: 12px; }
+@media (max-width: 760px) {
+  .object-panels { grid-template-columns: 1fr; }
+}
